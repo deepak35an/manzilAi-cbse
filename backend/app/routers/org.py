@@ -1,6 +1,6 @@
 import uuid
 from typing import List, Optional
-from datetime import datetime
+from datetime import datetime, timedelta
 from collections import defaultdict
 
 from fastapi import APIRouter, Depends, UploadFile, File, HTTPException, Query, BackgroundTasks
@@ -58,6 +58,7 @@ class StudentResponse(BaseModel):
     avg_marks: float = 0.0
     avg_max_marks: int = 0
     status: str = "active"
+    last_active: datetime | None = None
     duration_months: int | None = None
     started_at: datetime | None = None
     all_batches: List[int] = []
@@ -304,6 +305,154 @@ async def _build_exam_charts(
     }
 
 
+def _naive_utc(dt: datetime | None) -> datetime | None:
+    if dt is None:
+        return None
+    if dt.tzinfo is not None:
+        return dt.replace(tzinfo=None)
+    return dt
+
+
+def _result_percentage(result) -> float | None:
+    """Percentage correct for one TestResult, or None when it cannot be scored."""
+    correct, total = result_marks(result)
+    if total <= 0:
+        return None
+    return correct / total * 100
+
+
+def _recent_month_keys(now: datetime, count: int = 6) -> list[tuple[int, int]]:
+    keys: list[tuple[int, int]] = []
+    year, month = now.year, now.month
+    for _ in range(count):
+        keys.append((year, month))
+        month -= 1
+        if month == 0:
+            month = 12
+            year -= 1
+    keys.reverse()
+    return keys
+
+
+def _exam_match_keys(selected_exam_key: str | None, raw_exams: list[str]) -> set[str] | None:
+    """DB exam keys that belong to the selected display exam. None means no filter."""
+    if not selected_exam_key:
+        return None
+    display = EXAM_DISPLAY.get(selected_exam_key, selected_exam_key)
+    keys = {selected_exam_key}
+    for raw, shown in EXAM_DISPLAY.items():
+        if shown == display:
+            keys.add(raw)
+    for raw in raw_exams:
+        if raw == selected_exam_key or EXAM_DISPLAY.get(raw, raw) == display:
+            keys.add(raw)
+    return keys
+
+
+def _competency_band(avg: float) -> str:
+    if avg < 50:
+        return "beginner"
+    if avg < 70:
+        return "intermediate"
+    if avg < 85:
+        return "advanced"
+    return "expert"
+
+
+async def _build_performance_snapshot(
+    db: AsyncSession,
+    org_id,
+    exam_keys: set[str] | None,
+) -> dict:
+    """
+    Exam-scoped headline metrics for the org dashboard.
+    Average score is the mean percentage of this month's scored tests.
+    Trend and competency use the same exam scope across history.
+    Active tests are org-wide in-progress sessions.
+    """
+    from app.models.quiz import TestResult, QuizSession, StudyPlanTemplate
+
+    now = _naive_utc(datetime.utcnow()) or datetime.utcnow()
+    month_start = datetime(now.year, now.month, 1)
+
+    stmt = (
+        select(TestResult, StudyPlanTemplate.exam)
+        .join(User, TestResult.user_id == User.id)
+        .outerjoin(QuizSession, TestResult.session_id == QuizSession.id)
+        .outerjoin(StudyPlanTemplate, QuizSession.plan_id == StudyPlanTemplate.id)
+        .where(User.org_id == org_id, User.role == UserRole.student)
+    )
+    rows = (await db.execute(stmt)).all()
+    if exam_keys is None:
+        results = [tr for tr, _exam in rows]
+    else:
+        results = [tr for tr, exam_name in rows if exam_name in exam_keys]
+
+    this_month = []
+    for tr in results:
+        created = _naive_utc(tr.created_at)
+        if created and created >= month_start:
+            this_month.append(tr)
+
+    month_pcts = []
+    for tr in this_month:
+        pct = _result_percentage(tr)
+        if pct is not None:
+            month_pcts.append(pct)
+    average_score = round(sum(month_pcts) / len(month_pcts), 1) if month_pcts else 0.0
+
+    month_keys = _recent_month_keys(now, 6)
+    buckets: dict[tuple[int, int], list[float]] = {key: [] for key in month_keys}
+    for tr in results:
+        created = _naive_utc(tr.created_at)
+        if not created:
+            continue
+        key = (created.year, created.month)
+        if key not in buckets:
+            continue
+        pct = _result_percentage(tr)
+        if pct is not None:
+            buckets[key].append(pct)
+
+    performance_trend = []
+    for year, month in month_keys:
+        vals = buckets[(year, month)]
+        avg = round(sum(vals) / len(vals), 1) if vals else 0.0
+        performance_trend.append({
+            "month": datetime(year, month, 1).strftime("%b"),
+            "avg_score": avg,
+        })
+
+    by_user: dict = defaultdict(list)
+    for tr in results:
+        pct = _result_percentage(tr)
+        if pct is not None:
+            by_user[tr.user_id].append(pct)
+
+    competency = {"beginner": 0, "intermediate": 0, "advanced": 0, "expert": 0}
+    for pcts in by_user.values():
+        competency[_competency_band(sum(pcts) / len(pcts))] += 1
+
+    res_active = await db.execute(
+        select(func.count(QuizSession.id))
+        .select_from(QuizSession)
+        .join(User, QuizSession.user_id == User.id)
+        .where(
+            User.org_id == org_id,
+            User.role == UserRole.student,
+            QuizSession.completed_at.is_(None),
+        )
+    )
+
+    return {
+        "tests_this_month": len(this_month),
+        "average_score": average_score,
+        "active_tests": res_active.scalar() or 0,
+        "performance_trend": performance_trend,
+        "competency": competency,
+    }
+
+
 @router.get("/dashboard")
 async def org_dashboard_v2(
     exam: str | None = None,
@@ -378,10 +527,19 @@ async def org_dashboard_v2(
         if selected_exam_key else {}
     )
 
+    snapshot = await _build_performance_snapshot(
+        db, org_id, _exam_match_keys(selected_exam_key, raw_exams)
+    )
+
     return {
         "total_students": total_students,
         "total_tests": total_tests,
         "completion_rate": completion_rate,
+        "tests_this_month": snapshot["tests_this_month"],
+        "average_score": snapshot["average_score"],
+        "active_tests": snapshot["active_tests"],
+        "performance_trend": snapshot["performance_trend"],
+        "competency": snapshot["competency"],
         "available_exams": available_exams if available_exams else ["No exams"],
         "selected_exam": EXAM_DISPLAY.get(selected_exam_key, selected_exam_key) if selected_exam_key else None,
         "students_per_batch": charts.get("students_per_batch", []),
@@ -458,26 +616,42 @@ async def list_org_students(
         results_by_user[tr.user_id].append(tr)
     marks_by_user = {uid: average_marks(trs) for uid, trs in results_by_user.items()}
 
-    return [
-        StudentResponse(
-            id=str(row.User.id),
-            name=row.User.name,
-            phone=row.User.phone,
-            email=row.User.email,
-            tests_taken=row.tests_taken or 0,
-            avg_score=round(marks_by_user.get(row.User.id, (0.0, 0, 0.0))[2], 1),
-            avg_marks=marks_by_user.get(row.User.id, (0.0, 0, 0.0))[0],
-            avg_max_marks=marks_by_user.get(row.User.id, (0.0, 0, 0.0))[1],
-            duration_months=None,
-            started_at=None,
-            all_batches=batches_by_user.get(row.User.id, []),
-            class_name=(row.User.metadata_ or {}).get("class"),
-            section=(row.User.metadata_ or {}).get("section"),
-            allocated_exams=(row.User.metadata_ or {}).get("allocated_exams", []),
-            username=row.User.credentials.username if row.User.credentials else None,
+    now = _naive_utc(datetime.utcnow()) or datetime.utcnow()
+    active_cutoff = now - timedelta(days=30)
+
+    def activity_for(uid):
+        times = [_naive_utc(tr.created_at) for tr in results_by_user.get(uid, [])]
+        times = [t for t in times if t is not None]
+        last = max(times) if times else None
+        status = "active" if last and last >= active_cutoff else "inactive"
+        return last, status
+
+    responses = []
+    for row in rows:
+        marks = marks_by_user.get(row.User.id, (0.0, 0, 0.0))
+        last_active, status = activity_for(row.User.id)
+        responses.append(
+            StudentResponse(
+                id=str(row.User.id),
+                name=row.User.name,
+                phone=row.User.phone,
+                email=row.User.email,
+                tests_taken=row.tests_taken or 0,
+                avg_score=round(marks[2], 1),
+                avg_marks=marks[0],
+                avg_max_marks=marks[1],
+                status=status,
+                last_active=last_active,
+                duration_months=None,
+                started_at=None,
+                all_batches=batches_by_user.get(row.User.id, []),
+                class_name=(row.User.metadata_ or {}).get("class"),
+                section=(row.User.metadata_ or {}).get("section"),
+                allocated_exams=(row.User.metadata_ or {}).get("allocated_exams", []),
+                username=row.User.credentials.username if row.User.credentials else None,
+            )
         )
-        for row in rows
-    ]
+    return responses
 
 
 

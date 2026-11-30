@@ -23,6 +23,7 @@ export interface OrgStudent {
   avg_marks?: number
   avg_max_marks?: number
   status: string
+  last_active?: string | null
   duration_months?: number | null
   started_at?: string | null
   all_batches?: number[]
@@ -146,10 +147,27 @@ export interface WeeklyActiveUser {
   active_users: number
 }
 
+export interface PerformanceTrendPoint {
+  month: string
+  avg_score: number
+}
+
+export interface CompetencyDistribution {
+  beginner: number
+  intermediate: number
+  advanced: number
+  expert: number
+}
+
 export interface OrgDashboardData {
   total_students: number
   total_tests: number
   completion_rate: number
+  tests_this_month: number
+  average_score: number
+  active_tests: number
+  performance_trend: PerformanceTrendPoint[]
+  competency: CompetencyDistribution
   available_exams: string[]
   selected_exam: string | null
   students_per_batch: BatchCount[]
