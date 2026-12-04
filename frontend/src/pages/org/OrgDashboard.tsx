@@ -109,12 +109,12 @@ export default function OrgDashboard() {
 
         <div className="rounded-2xl bg-white border border-gray-100 shadow-sm p-5 min-h-[148px] flex flex-col">
           <div className="flex items-start justify-between">
-            <p className="text-3xl font-bold text-gray-900 tabular-nums">{formatCount(data?.active_tests || 0)}</p>
+            <p className="text-3xl font-bold text-gray-900 tabular-nums">{formatCount(data?.total_tests || 0)}</p>
             <div className="w-10 h-10 rounded-xl bg-sky-50 flex items-center justify-center">
               <BookOpen className="w-5 h-5 text-sky-500" />
             </div>
           </div>
-          <p className="text-sm text-gray-500 mt-auto pt-3">Active Tests</p>
+          <p className="text-sm text-gray-500 mt-auto pt-3">Total Given Tests</p>
         </div>
       </div>
 

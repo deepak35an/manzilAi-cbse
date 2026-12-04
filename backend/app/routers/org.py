@@ -367,8 +367,8 @@ async def _build_performance_snapshot(
     """
     Exam-scoped headline metrics for the org dashboard.
     Average score is the mean percentage of this month's scored tests.
+    Total tests counts every completed test in the selected exam (subject).
     Trend and competency use the same exam scope across history.
-    Active tests are org-wide in-progress sessions.
     """
     from app.models.quiz import TestResult, QuizSession, StudyPlanTemplate
 
@@ -433,21 +433,10 @@ async def _build_performance_snapshot(
     for pcts in by_user.values():
         competency[_competency_band(sum(pcts) / len(pcts))] += 1
 
-    res_active = await db.execute(
-        select(func.count(QuizSession.id))
-        .select_from(QuizSession)
-        .join(User, QuizSession.user_id == User.id)
-        .where(
-            User.org_id == org_id,
-            User.role == UserRole.student,
-            QuizSession.completed_at.is_(None),
-        )
-    )
-
     return {
         "tests_this_month": len(this_month),
         "average_score": average_score,
-        "active_tests": res_active.scalar() or 0,
+        "total_tests": len(results),
         "performance_trend": performance_trend,
         "competency": competency,
     }
@@ -463,7 +452,7 @@ async def org_dashboard_v2(
     Enhanced org dashboard with exam-level filtering.
     Returns summary cards, batch breakdowns, score distribution, and WAU.
     """
-    from app.models.quiz import TestResult, QuizSession, StudyPlanTemplate, UserStudyPlan
+    from app.models.quiz import QuizSession, StudyPlanTemplate, UserStudyPlan
 
     org_id = user.org_id
 
@@ -472,14 +461,6 @@ async def org_dashboard_v2(
         select(func.count(User.id)).where(User.org_id == org_id, User.role == UserRole.student)
     )
     total_students = res_students.scalar() or 0
-
-    res_tests = await db.execute(
-        select(func.count(TestResult.id))
-        .select_from(TestResult)
-        .join(User, TestResult.user_id == User.id)
-        .where(User.org_id == org_id)
-    )
-    total_tests = res_tests.scalar() or 0
 
     # Completion rate: completed sessions / total sessions
     res_sessions = await db.execute(
@@ -533,11 +514,10 @@ async def org_dashboard_v2(
 
     return {
         "total_students": total_students,
-        "total_tests": total_tests,
+        "total_tests": snapshot["total_tests"],
         "completion_rate": completion_rate,
         "tests_this_month": snapshot["tests_this_month"],
         "average_score": snapshot["average_score"],
-        "active_tests": snapshot["active_tests"],
         "performance_trend": snapshot["performance_trend"],
         "competency": snapshot["competency"],
         "available_exams": available_exams if available_exams else ["No exams"],
@@ -1664,6 +1644,36 @@ async def get_org_student_history(
             cuet_by_dur[t.duration_months].append(t)
 
     import json as _json
+    from app.services.study_plan_utils import (
+        get_topic_by_sequence,
+        is_topic_wise_plan,
+        parse_plan_json,
+    )
+
+    parsed_plans: dict = {}
+
+    def _plan_obj(template):
+        if template is None:
+            return {}
+        cached = parsed_plans.get(template.id)
+        if cached is None:
+            cached = parse_plan_json(template.plan)
+            parsed_plans[template.id] = cached
+        return cached
+
+    def _dominant_response_topic(responses) -> str:
+        """Topic that accounts for the most questions in one completed test."""
+        counts: dict[str, int] = {}
+        for resp in responses or []:
+            if not isinstance(resp, dict):
+                continue
+            topic = str(resp.get("topic") or "").strip()
+            if not topic or topic.lower() == "general":
+                continue
+            counts[topic] = counts.get(topic, 0) + 1
+        if not counts:
+            return ""
+        return max(counts, key=counts.get)
 
     def _extract_topics_from_template(template, week_number: int | None) -> list[str]:
         """Return list of topic strings for the given week from one template's plan JSON."""
@@ -1713,7 +1723,21 @@ async def get_org_student_history(
 
         template = plan_map.get(sess.plan_id) if sess.plan_id else None
         dur = template.duration_months if template else None
-        topic_str = get_week_topics(template, sess.week_number, dur) or mode.capitalize()
+        plan_obj = _plan_obj(template)
+        topic_name = ""
+        if is_topic_wise_plan(plan_obj) and sess.week_number:
+            entry = get_topic_by_sequence(plan_obj, int(sess.week_number))
+            topic_name = str((entry or {}).get("topic") or "").strip()
+        if not topic_name:
+            topic_name = get_week_topics(template, sess.week_number, dur)
+        if not topic_name:
+            topic_name = _dominant_response_topic(responses)
+        if topic_name:
+            test_name = topic_name
+        elif sess.week_number:
+            test_name = f"W-{sess.week_number} Test {sess.test_number or 1}"
+        else:
+            test_name = f"{mode.upper()} Evaluation"
 
         items.append({
             "id": str(r.id),
@@ -1722,8 +1746,8 @@ async def get_org_student_history(
             "max_score": r.max_score,
             "theta_final": r.theta_final,
             "created_at": r.created_at.isoformat(),
-            "test_name": f"W-{sess.week_number} Test {sess.test_number or 1}" if sess.week_number else f"{mode.upper()} Evaluation",
-            "topic": topic_str,
+            "test_name": test_name,
+            "topic": topic_name or mode.capitalize(),
             "question_count": attempted,
             "accuracy": round(accuracy, 3),
             "marks": correct,
@@ -1925,6 +1949,78 @@ async def get_org_student_performance_report(
     }
 
 
+def _accumulate_topic_test_metrics(details: dict | None, buckets: dict[str, dict]) -> None:
+    """Fold one completed test into per-topic score, accuracy, and test-count buckets.
+
+    Each question is scored out of 10. A topic's score on a test is the percentage
+    of marks earned on that topic's questions. Accuracy is correct answers among
+    questions the student actually attempted.
+    """
+    responses = (details or {}).get("responses") or []
+    if not isinstance(responses, list):
+        return
+
+    grouped: dict[str, dict] = {}
+    for resp in responses:
+        if not isinstance(resp, dict):
+            continue
+        topic = str(resp.get("topic") or "").strip()
+        if not topic or topic.lower() == "general":
+            continue
+        try:
+            score = float(resp.get("score") or 0)
+        except (TypeError, ValueError):
+            score = 0.0
+        row = grouped.setdefault(
+            topic,
+            {"score": 0.0, "questions": 0, "correct": 0, "attempted": 0},
+        )
+        row["score"] += score
+        row["questions"] += 1
+        answered = bool(str(resp.get("answer") or "").strip())
+        if answered or score > 0:
+            row["attempted"] += 1
+            if score > 0:
+                row["correct"] += 1
+
+    for topic, row in grouped.items():
+        if row["questions"] <= 0:
+            continue
+        pct = row["score"] / (row["questions"] * 10.0) * 100
+        key = topic.casefold()
+        bucket = buckets.setdefault(
+            key,
+            {"topic": topic, "scores": [], "correct": 0, "attempted": 0, "tests": 0},
+        )
+        bucket["scores"].append(pct)
+        bucket["correct"] += row["correct"]
+        bucket["attempted"] += row["attempted"]
+        bucket["tests"] += 1
+
+
+def _topic_metric_fields(avg_on_ten: float, metrics: dict | None) -> dict:
+    """Percentage metrics for the topic chart, falling back to the stored average."""
+    fallback = round(avg_on_ten * 10, 1) if avg_on_ten <= 10 else round(min(avg_on_ten, 100), 1)
+    if not metrics or not metrics["scores"]:
+        return {
+            "avg_score_pct": fallback,
+            "highest_score": fallback,
+            "lowest_score": fallback,
+            "accuracy": fallback,
+            "test_count": 0,
+        }
+    scores = metrics["scores"]
+    attempted = metrics["attempted"]
+    accuracy = round(metrics["correct"] / attempted * 100, 1) if attempted else 0.0
+    return {
+        "avg_score_pct": round(sum(scores) / len(scores), 1),
+        "highest_score": round(max(scores), 1),
+        "lowest_score": round(min(scores), 1),
+        "accuracy": accuracy,
+        "test_count": metrics["tests"],
+    }
+
+
 @router.get("/topic-breakdown")
 async def get_org_topic_breakdown(
     exam: str | None = None,
@@ -1933,9 +2029,10 @@ async def get_org_topic_breakdown(
 ):
     """
     Org-wide aggregated topic breakdown for all students under an optional exam filter.
-    Calculates weighted average scores and attempt counts per topic across all students.
+    Calculates weighted average scores and attempt counts per topic across all students,
+    plus per-test highest, lowest, accuracy, and test count for the dashboard chart.
     """
-    from app.models.quiz import PerformanceSummary, UserStudyPlan, StudyPlanTemplate
+    from app.models.quiz import PerformanceSummary, QuizSession, StudyPlanTemplate, TestResult, UserStudyPlan
 
     org_id = user.org_id
 
@@ -2097,6 +2194,18 @@ async def get_org_topic_breakdown(
             topic_data[topic]["user_set"].add(s.user_id)
             users_with_data.add(s.user_id)
 
+    metric_buckets: dict[str, dict] = {}
+    if candidate_user_ids and not (exam and exam.strip() and not target_template_ids):
+        result_stmt = (
+            select(TestResult.details)
+            .join(QuizSession, TestResult.session_id == QuizSession.id)
+            .where(TestResult.user_id.in_(list(candidate_user_ids)))
+        )
+        if target_template_ids:
+            result_stmt = result_stmt.where(QuizSession.plan_id.in_(list(target_template_ids)))
+        for (details,) in (await db.execute(result_stmt)).all():
+            _accumulate_topic_test_metrics(details, metric_buckets)
+
     all_topics = []
     for topic, info in topic_data.items():
         total_att = info["total_attempts"]
@@ -2108,7 +2217,8 @@ async def get_org_topic_breakdown(
             "avg_score": avg,
             "attempts": total_att,
             "student_count": len(info["user_set"]),
-            "level": level
+            "level": level,
+            **_topic_metric_fields(avg, metric_buckets.get(topic.casefold())),
         })
 
     # Sort all_topics by avg_score descending

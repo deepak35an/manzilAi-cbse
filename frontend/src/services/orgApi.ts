@@ -165,7 +165,6 @@ export interface OrgDashboardData {
   completion_rate: number
   tests_this_month: number
   average_score: number
-  active_tests: number
   performance_trend: PerformanceTrendPoint[]
   competency: CompetencyDistribution
   available_exams: string[]
@@ -251,6 +250,13 @@ export interface OrgTopicItem {
   attempts: number
   student_count: number
   level: 'strong' | 'moderate' | 'weak'
+  /** Mean percentage across tests that included this topic. */
+  avg_score_pct?: number
+  highest_score?: number
+  lowest_score?: number
+  /** Correct answers among attempted questions, as a percentage. */
+  accuracy?: number
+  test_count?: number
 }
 
 export interface OrgTopicBreakdownData {
