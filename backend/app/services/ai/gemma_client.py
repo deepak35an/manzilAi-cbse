@@ -1,154 +1,14 @@
-"""Gemma (Ollama) client -- used ONLY for grading and summaries, never for generation."""
-import asyncio
+"""LLM text tasks (grading, summaries, reports) -- served by the hosted Gemini API.
+
+Module name kept for import compatibility. No local model / Ollama is needed:
+all calls go through ``gemini_client.generate_text`` which reads the API key from
+the ``.env`` file only.
+"""
 import json
-import os
-import subprocess
-import sys
-from typing import List, Optional
+from typing import List
 
-import httpx
-from app.config import settings
+from app.services.ai.gemini_client import generate_text
 from app.utils.logging import logger
-
-OLLAMA_GENERATE_URL = f"{settings.OLLAMA_BASE_URL}/api/generate"
-OLLAMA_HEALTH_URL = f"{settings.OLLAMA_BASE_URL}/api/tags"
-MODEL_NAME = "gemma3:4b"
-
-
-async def _is_ollama_running() -> bool:
-    """Check whether the Ollama server is reachable."""
-    try:
-        async with httpx.AsyncClient(timeout=3) as client:
-            r = await client.get(OLLAMA_HEALTH_URL)
-            return r.status_code == 200
-    except Exception:
-        return False
-
-
-async def _ensure_ollama_running() -> bool:
-    """
-    If Ollama is not running, try to start it with `ollama serve`.
-    Waits up to 15 seconds for it to become healthy.
-    Returns True if Ollama is healthy after the attempt.
-    """
-    if await _is_ollama_running():
-        return True
-
-    if os.getenv("OLLAMA_AUTO_START", "true").lower() == "false":
-        logger.warning("ollama_not_running__auto_start_disabled")
-        return False
-
-    logger.warning("ollama_not_running__attempting_start")
-    try:
-        # Launch `ollama serve` as a detached background process.
-        # On Windows we use CREATE_NEW_PROCESS_GROUP so it doesn't
-        # die when the parent process exits.
-        kwargs = {}
-        if sys.platform == "win32":
-            kwargs["creationflags"] = (
-                subprocess.CREATE_NEW_PROCESS_GROUP
-                | subprocess.DETACHED_PROCESS
-            )
-        else:
-            kwargs["start_new_session"] = True
-
-        subprocess.Popen(
-            ["ollama", "serve"],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            **kwargs,
-        )
-        logger.info("ollama_serve_launched")
-    except FileNotFoundError:
-        logger.error("ollama_binary_not_found__install_ollama")
-        return False
-    except Exception as exc:
-        logger.error("ollama_start_failed", error=str(exc))
-        return False
-
-    # Poll until healthy (up to 15 s)
-    for attempt in range(15):
-        await asyncio.sleep(1)
-        if await _is_ollama_running():
-            logger.info("ollama_started_successfully", waited_seconds=attempt + 1)
-            return True
-
-    logger.error("ollama_did_not_start_in_time")
-    return False
-
-
-async def _ensure_model_pulled() -> None:
-    """Pull MODEL_NAME if it is not already available in Ollama."""
-    try:
-        async with httpx.AsyncClient(timeout=30.0) as client:
-            tags = await client.get(OLLAMA_HEALTH_URL)
-            tags.raise_for_status()
-            names = {
-                m.get("name") or m.get("model")
-                for m in (tags.json().get("models") or [])
-            }
-            if MODEL_NAME in names or any(
-                (n or "").startswith(MODEL_NAME.split(":")[0]) for n in names
-            ):
-                return
-    except Exception as exc:
-        logger.warning("ollama_tags_check_failed", error=str(exc))
-
-    logger.warning("ollama_model_missing__pulling", model=MODEL_NAME)
-    # Pull via HTTP so this works inside Docker (no local ollama binary needed)
-    async with httpx.AsyncClient(timeout=None) as client:
-        resp = await client.post(
-            f"{settings.OLLAMA_BASE_URL}/api/pull",
-            json={"name": MODEL_NAME, "stream": False},
-        )
-        resp.raise_for_status()
-    logger.info("ollama_model_pulled", model=MODEL_NAME)
-
-
-async def _call_ollama(prompt: str, use_json_format: bool = False, timeout: float = 60.0) -> dict:
-    """
-    Core Ollama call with auto-start and missing-model pull retries.
-    Returns the raw JSON response dict from Ollama.
-    Raises httpx.HTTPError or RuntimeError on failure.
-    """
-    payload: dict = {
-        "model": MODEL_NAME,
-        "prompt": prompt,
-        "stream": False,
-    }
-    if use_json_format:
-        payload["format"] = "json"
-
-    model_pull_attempted = False
-    for attempt in (1, 2, 3):
-        try:
-            async with httpx.AsyncClient(timeout=timeout) as client:
-                response = await client.post(OLLAMA_GENERATE_URL, json=payload)
-                # Missing model returns 404 from Ollama — pull then retry once
-                if response.status_code == 404 and not model_pull_attempted:
-                    model_pull_attempted = True
-                    logger.warning(
-                        "ollama_model_not_found__pulling",
-                        model=MODEL_NAME,
-                        body=(response.text or "")[:200],
-                    )
-                    await _ensure_model_pulled()
-                    continue
-                response.raise_for_status()
-                return response.json()
-        except (httpx.ConnectError, httpx.TimeoutException) as exc:
-            if attempt == 1:
-                logger.warning(
-                    "ollama_unreachable__trying_to_start",
-                    exc_type=type(exc).__name__,
-                    error=str(exc) or repr(exc),
-                )
-                started = await _ensure_ollama_running()
-                if not started:
-                    raise RuntimeError("Ollama could not be started automatically.") from exc
-            else:
-                raise
-
 
 async def generate_grading(
     question_text: str,
@@ -157,7 +17,7 @@ async def generate_grading(
     difficulty: float = 0.5,
     mode: str = "standard",
 ) -> dict:
-    """Grade a student answer using Gemma via Ollama."""
+    """Grade a student answer using the hosted Gemini API."""
     if mode == "pyq":
         prompt = f"""You are an expert exam grader for competitive exams like GATE.
 Grade the following answer according to strict marking rules:
@@ -220,12 +80,18 @@ OUTPUT FORMAT (STRICT JSON ONLY):
 }}
 """
     try:
-        data = await _call_ollama(prompt, use_json_format=True)
-        result = json.loads(data.get("response", "{}"))
+        raw = await generate_text(
+            prompt,
+            temperature=0.0,
+            max_output_tokens=2048,
+            json_mode=True,
+            timeout=60.0,
+        )
+        result = json.loads(raw or "{}")
         score = float(result.get("score", 0))
         return {"score": score, "explanation": ""}
     except Exception as e:
-        logger.error("gemma_grading_failed", error=str(e))
+        logger.error("gemini_grading_failed", error=str(e))
         return {"score": 0.0, "explanation": ""}
 
 
@@ -234,12 +100,7 @@ async def generate_summary(
     theta_final: float,
     mode: str,
 ) -> str:
-    """Generate a performance summary using Gemma via Ollama.
-
-    Uses a 180-second timeout because generating 3-4 paragraphs with
-    gemma3:4b can take up to 2 minutes on CPU.
-    If Ollama is not running it will be started automatically before the call.
-    """
+    """Generate a performance summary using the hosted Gemini API."""
     response_summary = []
     for r in responses[:50]:
         response_summary.append({
@@ -301,20 +162,25 @@ Writing Style
 Return plain text only (markdown headers and bullets are fine, no other formatting).
 """ 
     try:
-        # 180s timeout — gemma3:4b on CPU can take ~90-120s for a full summary
-        data = await _call_ollama(prompt, use_json_format=False, timeout=180.0)
-        summary = data.get("response", "").strip()
+        summary = (
+            await generate_text(
+                prompt,
+                temperature=0.4,
+                max_output_tokens=4096,
+                timeout=90.0,
+            )
+        ).strip()
         if not summary:
-            return "Summary generation failed — Gemma returned an empty response."
-        logger.info("gemma_summary_generated", length=len(summary))
+            return "Summary generation failed — the AI returned an empty response."
+        logger.info("gemini_summary_generated", length=len(summary))
         return summary
     except Exception as e:
         logger.error(
-            "gemma_summary_failed",
+            "gemini_summary_failed",
             exc_type=type(e).__name__,
             error=str(e) or repr(e),
         )
-        return f"Unable to generate summary at this time. (Reason: {type(e).__name__}: {e or repr(e)})"
+        return f"Unable to generate summary at this time. (Reason: {type(e).__name__})"
 
 
 async def generate_performance_report(
@@ -371,9 +237,15 @@ Return plain text only .
 """
 
     try:
-        data = await _call_ollama(prompt, use_json_format=False, timeout=120.0)
-        report = data.get("response", "").strip()
+        report = (
+            await generate_text(
+                prompt,
+                temperature=0.4,
+                max_output_tokens=4096,
+                timeout=90.0,
+            )
+        ).strip()
         return report or "Performance report generation failed."
     except Exception as e:
-        logger.error("gemma_performance_report_failed", error=str(e))
+        logger.error("gemini_performance_report_failed", error=str(e))
         return f"Unable to generate performance report at this time. ({type(e).__name__})"

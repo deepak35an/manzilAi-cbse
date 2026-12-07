@@ -11,10 +11,11 @@ async def test_grading():
         "difficulty": 0.3
     }
     
-    # Mock Gemma (Ollama) response
-    mock_response = {
-        "response": json.dumps({"score": 10.0, "explanation": "Correct answer"})
-    }
+    # Mock Gemini generateContent response
+    def gemini_payload(obj):
+        return {"candidates": [{"content": {"parts": [{"text": json.dumps(obj)}]}}]}
+
+    mock_response = gemini_payload({"score": 10.0, "explanation": "Correct answer"})
     
     with patch("httpx.AsyncClient.post") as mock_post:
         mock_post.return_value.status_code = 200
@@ -28,9 +29,7 @@ async def test_grading():
         print(f"Explanation: '{result_std['explanation']}' (Should be empty)")
         
         # Test PYQ Mode
-        mock_response_pyq = {
-            "response": json.dumps({"score": -2.5, "explanation": "Incorrect MCQ"})
-        }
+        mock_response_pyq = gemini_payload({"score": -2.5, "explanation": "Incorrect MCQ"})
         mock_post.return_value.json = lambda: mock_response_pyq
         result_pyq = await evaluate_answer(question, "London", mode="pyq")
         print("\nPYQ Mode Result (Incorrect MCQ):")

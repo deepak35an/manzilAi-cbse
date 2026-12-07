@@ -240,7 +240,7 @@ flowchart TD
     A1 --> A2[Look up question by composite ID\nsource_file::question_number]
     A2 --> A3{Answer type?}
     A3 -- MCQ --> A4[Exact match scoring\n10.0 correct / 0.0 wrong]
-    A3 -- Subjective --> A5[AI evaluation via Gemma LLM\nPartial credit scoring]
+    A3 -- Subjective --> A5[AI evaluation via Gemini API\nPartial credit scoring]
 
     A4 --> A6[Save UserResponse to DB\nquestion_id, answer, score, time_taken]
     A5 --> A6
@@ -264,7 +264,7 @@ flowchart TD
     C([POST /quiz/complete]) --> C1[Mark QuizSession.completed_at\nUpdate final theta in DB]
 
     C1 --> C2[Build full response map\nAll scored answers]
-    C2 --> C3[AI summary generation via Gemma\nStrengths, weaknesses, suggestions]
+    C2 --> C3[AI summary generation via Gemini API\nStrengths, weaknesses, suggestions]
     C3 --> C4[Save TestResult to DB\ntotal_score, max_score, theta_final\nai_summary, details JSONB]
 
     C4 --> C5[Update PerformanceSummary\nPer-topic avg_theta & weak_topics\nScoped by plan_id]
@@ -298,7 +298,7 @@ flowchart TD
     P --> P1{Cached AI report in DB?}
     P1 -- Yes --> P2[Return cached report instantly]
     P1 -- No --> P3[Aggregate weak_topics\nfrom PerformanceSummary rows]
-    P3 --> P4[Generate AI strength/weakness\nreport via Gemma — background task]
+    P3 --> P4[Generate AI strength/weakness\nreport via Gemini API — background task]
     P4 --> P5[Cache report in DB ai_report column]
     P5 --> P2
 
@@ -526,7 +526,6 @@ The platform runs as a Docker Compose stack with 5 services:
 |-------------|------------------------|------|-------------------------------------------------|
 | `postgres`  | postgres:16-alpine     | 5432 | Primary database (async via `asyncpg`)          |
 | `redis`     | redis:7-alpine         | 6379 | Session state, OTP storage, plan caching        |
-| `ollama`    | ollama/ollama:latest   | —    | Local LLM inference (Gemma for AI summaries)    |
 | `backend`   | Custom (FastAPI + Uvicorn) | 8000 | Python 3.12, Alembic migrations, REST API       |
 | `frontend`  | Custom (Vite + Nginx)  | 80   | React + TypeScript SPA, production Nginx build  |
 

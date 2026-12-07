@@ -160,7 +160,7 @@ export default function TestResult() {
         {aiSummary ? (
           <AiReportFormatter text={aiSummary} />
         ) : (
-          /* Animated skeleton shown while Ollama is generating the summary */
+          /* Animated skeleton shown while the AI is generating the summary */
           <div className="space-y-3 animate-pulse">
             <div className="flex items-center gap-2 text-sm text-primary-600 font-medium mb-4">
               <Loader2 className="w-4 h-4 animate-spin shrink-0" />

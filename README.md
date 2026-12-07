@@ -1,12 +1,12 @@
 # AI-Powered Student Assessment & Training Platform
 
-A production-grade, multi-tenant AI-powered assessment platform using FastAPI, PostgreSQL, Redis, Gemini/Gemma AI, and React.
+A production-grade, multi-tenant AI-powered assessment platform using FastAPI, PostgreSQL, Redis, the Gemini API, and React.
 
 ## Architecture
 
 - **Backend**: FastAPI (async) with SQLAlchemy, PostgreSQL, Redis
 - **Frontend**: React 18 + TypeScript + Vite + TailwindCSS
-- **AI Services**: Gemini (question generation), Gemma via Ollama (grading/summaries), Sarvam AI (STT)
+- **AI Services**: Gemini API (question generation, grading, summaries, study plans), Sarvam AI (STT)
 - **Storage**: PostgreSQL (relational data) + Local filesystem (question bank JSONs)
 
 ## Quick Start
@@ -16,7 +16,7 @@ A production-grade, multi-tenant AI-powered assessment platform using FastAPI, P
 - Python 3.12+
 - Node.js 18+
 - Docker & Docker Compose
-- Ollama (for local Gemma model)
+- A Gemini API key ([Google AI Studio](https://aistudio.google.com/apikey)), stored in `backend/.env`
 
 ### 1. Start Infrastructure
 
@@ -43,12 +43,10 @@ npm install
 npm run dev
 ```
 
-### 4. (Optional) Start Ollama for Gemma
+### 4. AI (Gemini API)
 
-```bash
-ollama pull gemma3:4b
-ollama serve
-```
+No local model is required. Set `GEMINI_API_KEY` (and optionally `GEMINI_MODEL`) in `backend/.env`.
+The key is read from the env file only and is git-ignored.
 
 ## Project Structure
 
@@ -63,7 +61,7 @@ ollama serve
 │   │   ├── schemas/          # Pydantic request/response schemas
 │   │   ├── routers/          # API route handlers
 │   │   ├── services/         # Business logic layer
-│   │   │   └── ai/           # AI client wrappers (Gemini, Gemma)
+│   │   │   └── ai/           # AI client wrappers (Gemini API)
 │   │   ├── middleware/       # Auth + rate limiting
 │   │   └── utils/            # Logging, helpers
 │   ├── alembic/              # Database migrations

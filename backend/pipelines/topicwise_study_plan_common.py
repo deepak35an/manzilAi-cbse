@@ -28,9 +28,12 @@ load_dotenv(BACKEND_ROOT / ".env")
 
 OUTPUT_DIR = Path(__file__).parent / "output"
 
+# Model comes from the backend .env (GEMINI_MODEL); the API key is also read
+# from there at call time and sent via header (never embedded in the URL).
+GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.8-flash").strip()
 GEMINI_API_URL = (
     "https://generativelanguage.googleapis.com/"
-    "v1beta/models/gemini-3.8-flash:generateContent"
+    f"v1beta/models/{GEMINI_MODEL}:generateContent"
 )
 
 
@@ -382,7 +385,8 @@ async def call_gemini(prompt: str) -> str:
 
     async with httpx.AsyncClient(timeout=300.0) as client:
         response = await client.post(
-            f"{GEMINI_API_URL}?key={api_key}",
+            GEMINI_API_URL,
+            headers={"x-goog-api-key": api_key},
             json={
                 "contents": [{"parts": [{"text": prompt}]}],
                 "generationConfig": {

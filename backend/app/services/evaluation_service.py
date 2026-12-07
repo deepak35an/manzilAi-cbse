@@ -1,4 +1,4 @@
-"""Answer evaluation service -- uses Gemma (Ollama) exclusively for grading."""
+"""Answer evaluation service -- uses the Gemini API for subjective grading."""
 import re
 from typing import Optional
 
@@ -58,7 +58,7 @@ async def evaluate_answer(
     """
     Evaluate a student answer.
     - MCQ, MSQ, NAT: Deterministic grading.
-    - Subjective/other: Gemma AI grading.
+    - Subjective/other: Gemini AI grading.
     """
     correct_answer = _get_correct_answer(question)
     raw_type = str(question.get("type", "")).strip().upper()
@@ -130,7 +130,7 @@ async def evaluate_answer(
             "explanation": "",
         }
 
-    # Fallback to Gemma for subjective/other questions
+    # Fallback to Gemini for subjective/other questions
     result = await generate_grading(
         question_text=_get_question_text(question),
         correct_answer=correct_answer or "Not provided",
@@ -151,7 +151,7 @@ async def generate_session_summary(
     theta_final: float,
     mode: str,
 ) -> Optional[str]:
-    """Generate an AI summary of the quiz session using Gemma."""
+    """Generate an AI summary of the quiz session using Gemini."""
     try:
         summary = await generate_summary(responses, theta_final, mode)
         return summary
@@ -167,7 +167,7 @@ async def run_and_store_summary(
     mode: str,
 ) -> None:
     """
-    Background task: generate a session summary via Ollama and persist it to
+    Background task: generate a session summary via Gemini and persist it to
     the TestResult row in PostgreSQL. Also sets a Redis flag once done.
 
     This is designed to run as a fire-and-forget asyncio task so the

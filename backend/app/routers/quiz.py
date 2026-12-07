@@ -418,7 +418,7 @@ async def complete_quiz(
     max_score = total_q_count * 10.0
 
     # Summary is generated asynchronously in the background — respond immediately
-    # with ai_summary=None, then the background task stores it when Ollama finishes.
+    # with ai_summary=None, then the background task stores it when Gemini finishes.
     ai_summary = None
 
     # If this was a plan unit test (week or topic), mark complete when all sub-tests are done
@@ -503,7 +503,7 @@ async def complete_quiz(
         total_score=total_score,
         max_score=max_score,
         theta_final=state["theta"],
-        ai_summary=None,  # Filled by background task after Ollama completes
+        ai_summary=None,  # Filled by background task after the AI call completes
         details={
             "answered": len(responses),
             "mode": state.get("mode"),
@@ -596,7 +596,7 @@ async def get_summary_status(
     db: AsyncSession = Depends(get_db),
 ):
     """Poll endpoint: returns the ai_summary for a session once the background
-    Ollama task has finished. Frontend polls this every few seconds until
+    AI summary task has finished. Frontend polls this every few seconds until
     status == 'ready'.
     """
     from app.models.quiz import TestResult as _TR

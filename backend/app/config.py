@@ -12,8 +12,13 @@ class Settings(BaseSettings):
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 60
     REFRESH_TOKEN_EXPIRE_DAYS: int = 7
 
+    # Gemini credentials/model come ONLY from the .env file / environment.
+    # Never hardcode the key in source or commit it.
     GEMINI_API_KEY: str = ""
-    OLLAMA_BASE_URL: str = "http://localhost:11434"
+    GEMINI_MODEL: str = "gemini-3.8-flash"
+    # Comma-separated models tried in order if GEMINI_MODEL is overloaded (503/429)
+    # or timing out. Set to empty to disable fallback.
+    GEMINI_FALLBACK_MODELS: str = "gemini-3.5-flash,gemini-3.5-flash-lite"
     SARVAM_API_KEY: str = ""
 
     CONTENT_STORAGE_PATH: str = "./data"
@@ -36,7 +41,8 @@ class Settings(BaseSettings):
         ]
     )
 
-    model_config = {"env_file": ".env", "env_file_encoding": "utf-8"}
+    # extra="ignore": stale keys in .env (e.g. old OLLAMA_*) must not crash startup.
+    model_config = {"env_file": ".env", "env_file_encoding": "utf-8", "extra": "ignore"}
 
 
 settings = Settings()
