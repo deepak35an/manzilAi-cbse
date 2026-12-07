@@ -7,7 +7,7 @@ the ``.env`` file only.
 import json
 from typing import List
 
-from app.services.ai.gemini_client import generate_text
+from app.services.ai.gemini_client import GeminiError, generate_text
 from app.utils.logging import logger
 
 async def generate_grading(
@@ -171,7 +171,7 @@ Return plain text only (markdown headers and bullets are fine, no other formatti
             )
         ).strip()
         if not summary:
-            return "Summary generation failed — the AI returned an empty response."
+            raise GeminiError("AI returned an empty summary")
         logger.info("gemini_summary_generated", length=len(summary))
         return summary
     except Exception as e:
@@ -180,7 +180,9 @@ Return plain text only (markdown headers and bullets are fine, no other formatti
             exc_type=type(e).__name__,
             error=str(e) or repr(e),
         )
-        return f"Unable to generate summary at this time. (Reason: {type(e).__name__})"
+        # Re-raise: callers must NOT store a failure message as if it were a
+        # real summary. They record a "failed" state and offer Regenerate.
+        raise
 
 
 async def generate_performance_report(
@@ -245,7 +247,9 @@ Return plain text only .
                 timeout=90.0,
             )
         ).strip()
-        return report or "Performance report generation failed."
+        if not report:
+            raise GeminiError("AI returned an empty performance report")
+        return report
     except Exception as e:
         logger.error("gemini_performance_report_failed", error=str(e))
-        return f"Unable to generate performance report at this time. ({type(e).__name__})"
+        raise  # callers record a "failed" state instead of storing an error string

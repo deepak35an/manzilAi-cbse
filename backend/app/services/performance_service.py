@@ -236,6 +236,12 @@ async def update_topic_performance(
     for s_row in clear_res.scalars().all():
         s_row.ai_report = None
 
+    # New test data makes the old "failed" marker irrelevant: allow one fresh
+    # automatic generation for the updated data.
+    from app.services.ai import ai_status
+    await ai_status.clear(ai_status.report_key(user_id))
+    await ai_status.clear(ai_status.cuet_report_key(user_id))
+
     logger.info(
         "topic_performance_updated",
         user_id=str(user_id),

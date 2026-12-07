@@ -1,13 +1,15 @@
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
-import { useQuery } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { TrendingUp, TrendingDown, BarChart3, ChevronRight, ChevronDown, Sparkles } from 'lucide-react'
 import { getMyCuetPlans } from '@/services/quizApi'
 import { getCuetPerformance } from '@/services/studentApi'
 import type { CuetSubjectBreakdown, CuetTopicStat } from '@/services/studentApi'
 import { STUDENT_ROUTES } from '@/lib/constants'
+import AiRegenerateNotice from '@/components/ui/AiRegenerateNotice'
 
 export default function CuetAnalysis() {
+  const queryClient = useQueryClient()
 
   const { data: cuetPlans } = useQuery({
     queryKey: ['my-cuet-plans'],
@@ -21,6 +23,12 @@ export default function CuetAnalysis() {
   const { data: crossPerf, isLoading: crossLoading } = useQuery({
     queryKey: ['cuet-performance-cross'],
     queryFn: () => getCuetPerformance(),
+  })
+
+  // Manual retry of a failed AI report (the only way Gemini is re-called for it)
+  const regenerate = useMutation({
+    mutationFn: () => getCuetPerformance(undefined, true),
+    onSuccess: (fresh) => queryClient.setQueryData(['cuet-performance-cross'], fresh),
   })
 
   // Subject dropdown options fallback
@@ -174,6 +182,20 @@ export default function CuetAnalysis() {
             <div className="prose prose-sm max-w-none text-gray-700 leading-relaxed whitespace-pre-line">
               {crossPerf.ai_summary}
             </div>
+          </div>
+        )}
+
+        {!selectedSubjectExam && crossPerf && !crossPerf.ai_summary && crossPerf.ai_status === 'failed' && (
+          <div className="card p-5">
+            <div className="flex items-center gap-2 mb-3">
+              <Sparkles className="w-5 h-5 text-primary-600" />
+              <h2 className="font-semibold text-gray-900">AI Performance Report</h2>
+            </div>
+            <AiRegenerateNotice
+              onRegenerate={() => regenerate.mutate()}
+              loading={regenerate.isPending}
+              message="We couldn't generate your AI performance report."
+            />
           </div>
         )}
 

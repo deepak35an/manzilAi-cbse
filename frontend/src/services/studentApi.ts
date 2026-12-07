@@ -39,7 +39,17 @@ export interface PerformanceReport {
   weaknesses: { topic: string; subject: string; avg_score: number; attempts: number }[]
   all_topics: { topic: string; subject: string; avg_score: number; attempts: number; level: 'strong' | 'moderate' | 'weak' }[]
   ai_summary: string
+  /** ready | generating | failed | unavailable (subject-only view) */
+  ai_status?: 'ready' | 'generating' | 'failed' | 'unavailable'
 }
+
+/** Manually retry a failed AI performance report. */
+export const regeneratePerformanceReport = (planId?: string) =>
+  api.post<{ ai_status: 'ready' | 'generating' | 'failed' }>(
+    '/student/performance-report/regenerate',
+    null,
+    { params: planId ? { plan_id: planId } : {} },
+  ).then((r) => r.data)
 
 export const getPerformanceReport = (planId?: string, subjectOnly = false) =>
   api.get<PerformanceReport>('/student/performance-report', {
@@ -112,7 +122,13 @@ export interface CuetPerformanceData {
   subjects_breakdown?: CuetSubjectBreakdown[]
   subject?: string
   ai_summary?: string
+  ai_status?: 'ready' | 'failed'
 }
 
-export const getCuetPerformance = (subject?: string) =>
-  api.get<CuetPerformanceData>('/student/cuet-performance', { params: subject ? { subject } : {} }).then((r) => r.data)
+export const getCuetPerformance = (subject?: string, regenerate = false) =>
+  api.get<CuetPerformanceData>('/student/cuet-performance', {
+    params: {
+      ...(subject ? { subject } : {}),
+      ...(regenerate ? { regenerate: true } : {}),
+    },
+  }).then((r) => r.data)

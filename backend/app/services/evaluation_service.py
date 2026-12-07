@@ -177,11 +177,17 @@ async def run_and_store_summary(
     from app.database import AsyncSessionLocal
     from app.models.quiz import TestResult
 
+    from app.services.ai import ai_status
+
+    status_key = ai_status.summary_key(session_id)
     logger.info("summary_bg_task_started", session_id=session_id)
 
     summary = await generate_session_summary(responses, theta_final, mode)
     if not summary:
+        # Nothing is written to the DB. The UI shows "Regenerate"; Gemini is not
+        # called again until the user clicks it.
         logger.warning("summary_bg_task_no_result", session_id=session_id)
+        await ai_status.set_failed(status_key)
         return
 
     try:
@@ -194,8 +200,11 @@ async def run_and_store_summary(
             if result_row:
                 result_row.ai_summary = summary
                 await db.commit()
+                await ai_status.clear(status_key)
                 logger.info("summary_bg_task_stored", session_id=session_id)
             else:
                 logger.warning("summary_bg_task_result_not_found", session_id=session_id)
+                await ai_status.set_failed(status_key)
     except Exception as e:
         logger.error("summary_bg_task_db_error", session_id=session_id, error=str(e))
+        await ai_status.set_failed(status_key)

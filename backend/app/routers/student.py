@@ -16,6 +16,8 @@ from app.models.notification import Notification
 from app.schemas.content import ContentRegistryResponse
 from app.utils.helpers import average_marks, result_marks
 from app.services.performance_service import get_strengths_weaknesses
+from app.services.ai import ai_status
+from app.services.ai.ai_status import clean_text as clean_ai_text
 
 router = APIRouter()
 
@@ -379,7 +381,7 @@ async def student_history(
             "total_score": r.total_score,
             "max_score": r.max_score,
             "theta_final": r.theta_final,
-            "ai_summary": r.ai_summary,
+            "ai_summary": clean_ai_text(r.ai_summary),
             "details": r.details,
             "created_at": r.created_at.isoformat(),
             "test_name": test_name,
@@ -596,6 +598,7 @@ async def _async_generate_and_cache_ai_report(
     from app.utils.logging import logger
     from sqlalchemy.orm.attributes import flag_modified
 
+    status_key = ai_status.report_key(user_id)
     async with AsyncSessionLocal() as db:
         try:
             cross_perf = await get_strengths_weaknesses(
@@ -603,6 +606,7 @@ async def _async_generate_and_cache_ai_report(
             )
             cross_strengths = cross_perf.get("strengths", [])
             cross_weaknesses = cross_perf.get("weaknesses", [])
+            # Raises on failure -> handled below; nothing is cached on error.
             ai_summary = await generate_performance_report(cross_strengths, cross_weaknesses)
 
             if ai_summary:
@@ -628,9 +632,11 @@ async def _async_generate_and_cache_ai_report(
                 first_summary.ai_report = ai_summary
                 flag_modified(first_summary, "ai_report")
                 await db.commit()
+                await ai_status.clear(status_key)
                 logger.info("async_performance_report_cached", user_id=str(user_id))
         except Exception as e:
             logger.error("async_performance_report_error", error=str(e), user_id=str(user_id))
+            await ai_status.set_failed(status_key)
 
 
 @router.get("/performance-report")
@@ -710,27 +716,41 @@ async def get_performance_report(
     journey_summaries = journey_res.scalars().all()
 
     first_summary = journey_summaries[0] if journey_summaries else None
-    cached_report = first_summary.ai_report if first_summary else None
+    cached_report = clean_ai_text(first_summary.ai_report if first_summary else None)
 
     if cached_report:
+        # Stored report is final: served from the DB, Gemini is NOT called again.
         ai_summary = cached_report
+        report_status = "ready"
         from app.utils.logging import logger
         logger.info("performance_report_cache_hit", user_id=str(user.id), plan_id=plan_id)
     elif not subject_only:
         ai_summary = None
-        # Non-blocking background generation
-        import asyncio
-        asyncio.create_task(
-            _async_generate_and_cache_ai_report(
-                user_id=user.id,
-                all_journey_tmpl_ids=all_journey_tmpl_ids,
-                specific_plan_uuid=specific_plan_uuid,
+        state = await ai_status.get_state(ai_status.report_key(user.id))
+        if state == ai_status.FAILED:
+            # Do not retry automatically; the user clicks Regenerate.
+            report_status = "failed"
+        elif state == ai_status.GENERATING:
+            report_status = "generating"
+        elif await ai_status.claim(ai_status.report_key(user.id)):
+            # First request after new test data: generate once in the background.
+            import asyncio
+            asyncio.create_task(
+                _async_generate_and_cache_ai_report(
+                    user_id=user.id,
+                    all_journey_tmpl_ids=all_journey_tmpl_ids,
+                    specific_plan_uuid=specific_plan_uuid,
+                )
             )
-        )
+            report_status = "generating"
+        else:
+            report_status = "generating"
     else:
         ai_summary = None   # subject_only mode: AI report fetched separately from journey query
+        report_status = "unavailable"
 
     return {
+        "ai_status": report_status,
         "top_strengths": [s["topic"] for s in strengths],
         "top_weaknesses": [w["topic"] for w in weaknesses],
         "strengths": strengths,
@@ -738,6 +758,53 @@ async def get_performance_report(
         "all_topics": all_topics,
         "ai_summary": ai_summary,
     }
+
+
+@router.post("/performance-report/regenerate")
+async def regenerate_performance_report(
+    plan_id: Optional[str] = None,
+    user: User = Depends(require_role(["student"])),
+    db: AsyncSession = Depends(get_db),
+):
+    """Manually retry the AI performance report after a failed generation.
+
+    No Gemini call if a valid report is already stored or one is already running.
+    """
+    import asyncio
+
+    all_journey_tmpl_ids: list[uuid.UUID] = []
+    specific_plan_uuid: Optional[uuid.UUID] = None
+    if plan_id:
+        try:
+            specific_plan_uuid = uuid.UUID(plan_id)
+        except ValueError:
+            pass
+        all_journey_tmpl_ids, _ = await _get_target_template_ids(plan_id, user.id, db)
+
+    journey_stmt = select(PerformanceSummary).where(PerformanceSummary.user_id == user.id)
+    if all_journey_tmpl_ids:
+        journey_stmt = journey_stmt.where(PerformanceSummary.plan_id.in_(all_journey_tmpl_ids))
+    first_summary = (await db.execute(journey_stmt)).scalars().first()
+    if clean_ai_text(first_summary.ai_report if first_summary else None):
+        return {"ai_status": "ready"}
+
+    key = ai_status.report_key(user.id)
+    state = await ai_status.get_state(key)
+    if state == ai_status.GENERATING:
+        return {"ai_status": "generating"}
+    if state == ai_status.FAILED:
+        await ai_status.clear(key)
+    if not await ai_status.claim(key):  # lost a double-click race
+        return {"ai_status": "generating"}
+
+    asyncio.create_task(
+        _async_generate_and_cache_ai_report(
+            user_id=user.id,
+            all_journey_tmpl_ids=all_journey_tmpl_ids,
+            specific_plan_uuid=specific_plan_uuid,
+        )
+    )
+    return {"ai_status": "generating"}
 
 
 @router.patch("/notifications/{notification_id}/read")
@@ -901,6 +968,7 @@ async def cuet_dashboard(
 @router.get("/cuet-performance")
 async def cuet_performance(
     subject: Optional[str] = None,
+    regenerate: bool = False,
     user: User = Depends(require_role(["student"])),
     db: AsyncSession = Depends(get_db),
 ):
@@ -972,30 +1040,43 @@ async def cuet_performance(
 
         # Generate / fetch cached AI Summary for cross-subject performance
         ai_summary = None
+        report_status = "ready"
         if strengths or weaknesses:
+            from app.utils.logging import logger
             first_summary = cuet_rows[0] if cuet_rows else None
-            cached_report = first_summary.ai_report if first_summary else None
+            cached_report = clean_ai_text(first_summary.ai_report if first_summary else None)
+            status_key = ai_status.cuet_report_key(user.id)
 
             if cached_report:
+                # Stored report is final: Gemini is NOT called again.
                 ai_summary = cached_report
-                from app.utils.logging import logger
                 logger.info("cuet_performance_report_cache_hit", user_id=str(user.id))
+            elif (await ai_status.get_state(status_key)) == ai_status.FAILED and not regenerate:
+                # Previous attempt failed: wait for the user to click Regenerate.
+                report_status = "failed"
             else:
                 from app.services.ai.gemma_client import generate_performance_report
-                ai_summary = await generate_performance_report(strengths, weaknesses)
-                if first_summary is not None and ai_summary:
-                    first_summary.ai_report = ai_summary
-                    from sqlalchemy.orm.attributes import flag_modified
-                    flag_modified(first_summary, "ai_report")
-                    await db.commit()
-                    from app.utils.logging import logger
-                    logger.info("cuet_performance_report_cached", user_id=str(user.id))
+                try:
+                    ai_summary = await generate_performance_report(strengths, weaknesses)
+                    await ai_status.clear(status_key)
+                    if first_summary is not None:
+                        first_summary.ai_report = ai_summary
+                        from sqlalchemy.orm.attributes import flag_modified
+                        flag_modified(first_summary, "ai_report")
+                        await db.commit()
+                        logger.info("cuet_performance_report_cached", user_id=str(user.id))
+                except Exception:
+                    # Not stored; remembered as failed so refreshes don't re-call Gemini.
+                    ai_summary = None
+                    report_status = "failed"
+                    await ai_status.set_failed(status_key)
 
         return {
             "strengths": strengths,
             "weaknesses": weaknesses,
             "subjects_breakdown": subjects_breakdown,
             "ai_summary": ai_summary,
+            "ai_status": report_status,
         }
 
 

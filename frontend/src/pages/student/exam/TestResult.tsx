@@ -1,11 +1,12 @@
 import { useParams, useNavigate, useLocation, Link } from 'react-router-dom'
-import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useState } from 'react'
-import { getSessionResult, getSummaryStatus } from '@/services/quizApi'
+import { getSessionResult, getSummaryStatus, regenerateSummary } from '@/services/quizApi'
 import { STUDENT_ROUTES } from '@/lib/constants'
 import { CheckCircle2, Clock, Target, BookOpen, Eye, LayoutDashboard, Sparkles, Loader2, RotateCcw } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import AiReportFormatter from '@/components/ui/AiReportFormatter'
+import AiRegenerateNotice from '@/components/ui/AiRegenerateNotice'
 
 export default function TestResult() {
   const { id: planId, testId } = useParams<{ id: string; testId: string }>()
@@ -52,10 +53,25 @@ export default function TestResult() {
     queryKey: ['summary-status', sessionId],
     queryFn: () => getSummaryStatus(sessionId),
     enabled: !!sessionId && !summaryAlreadyAvailable,
-    // Keep polling every 3s while generating; stop as soon as it's ready
+    // Poll every 3s only while generating. Stop on ready (stored) or failed
+    // (the user must click Regenerate — Gemini is never retried automatically).
     refetchInterval: (query) => {
-      const d = query.state.data
-      return d?.status === 'ready' ? false : 3000
+      const s = query.state.data?.status
+      return s === 'ready' || s === 'failed' ? false : 3000
+    },
+  })
+
+  // Manual retry after a failure
+  const regenerate = useMutation({
+    mutationFn: () => regenerateSummary(sessionId),
+    onSuccess: (res) => {
+      if (res.status === 'ready' && res.ai_summary) {
+        setResolvedSummary(res.ai_summary)
+        return
+      }
+      // Back to "generating": restart polling
+      queryClient.setQueryData(['summary-status', sessionId], res)
+      queryClient.invalidateQueries({ queryKey: ['summary-status', sessionId] })
     },
   })
 
@@ -68,7 +84,9 @@ export default function TestResult() {
   }, [statusData, sessionId, queryClient])
 
   const aiSummary = resolvedSummary
-  const summaryGenerating = !summaryAlreadyAvailable && statusData?.status !== 'ready'
+  const summaryFailed = !summaryAlreadyAvailable && statusData?.status === 'failed' && !regenerate.isPending
+  const summaryGenerating =
+    !summaryAlreadyAvailable && statusData?.status !== 'ready' && !summaryFailed
 
   const marks = data?.correct_count ?? 0
   const maxMarks = data ? (data.total_questions || Math.round(data.max_score / 10)) : 0
@@ -159,6 +177,12 @@ export default function TestResult() {
 
         {aiSummary ? (
           <AiReportFormatter text={aiSummary} />
+        ) : summaryFailed ? (
+          <AiRegenerateNotice
+            onRegenerate={() => regenerate.mutate()}
+            loading={regenerate.isPending}
+            message="We couldn't generate your AI summary."
+          />
         ) : (
           /* Animated skeleton shown while the AI is generating the summary */
           <div className="space-y-3 animate-pulse">

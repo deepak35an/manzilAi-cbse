@@ -1927,12 +1927,18 @@ async def get_org_student_performance_report(
 
     # Cache logic
     first_summary = summaries[0] if summaries else None
-    cached_report = first_summary.ai_report if first_summary else None
+    from app.services.ai.ai_status import clean_text as _clean_ai_text
+    cached_report = _clean_ai_text(first_summary.ai_report if first_summary else None)
 
     if cached_report:
         ai_summary = cached_report
     else:
-        ai_summary = await generate_performance_report(strengths, weaknesses)
+        try:
+            ai_summary = await generate_performance_report(strengths, weaknesses)
+        except Exception:
+            # A Gemini outage must not break this endpoint, and an error message
+            # is never stored as if it were a report.
+            ai_summary = None
         if first_summary is not None and ai_summary:
             first_summary.ai_report = ai_summary
             from sqlalchemy.orm.attributes import flag_modified

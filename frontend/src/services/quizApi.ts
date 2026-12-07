@@ -109,9 +109,20 @@ export interface SessionResult {
 export const getSessionResult = (sessionId: string) =>
   api.get<SessionResult>(`/quiz/session-result?session_id=${sessionId}`).then((r) => r.data)
 
+export type SummaryStatus = {
+  status: 'generating' | 'ready' | 'failed'
+  ai_summary: string | null
+}
+
 export const getSummaryStatus = (sessionId: string) =>
-  api.get<{ status: 'generating' | 'ready'; ai_summary: string | null }>(
+  api.get<SummaryStatus>(
     `/quiz/summary-status?session_id=${sessionId}`
+  ).then((r) => r.data)
+
+/** Manually retry a failed AI summary. No-op server-side if one is already stored. */
+export const regenerateSummary = (sessionId: string) =>
+  api.post<SummaryStatus>(
+    `/quiz/regenerate-summary?session_id=${sessionId}`
   ).then((r) => r.data)
 
 // ── CUET Multi-Subject API ────────────────────────────────────────────────────

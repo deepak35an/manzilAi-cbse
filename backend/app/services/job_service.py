@@ -13,6 +13,7 @@ from app.models.job import JobEvaluation
 from app.models.quiz import TestResult, UserResponse, QuizSession
 from app.services.ai.gemini_client import parse_job_description, generate_skill_questions
 from app.services.ai.gemma_client import generate_summary
+from app.services.ai.ai_status import clean_text as clean_ai_text
 from app.utils.helpers import resolve_content_path
 from app.utils.logging import logger
 
@@ -111,6 +112,6 @@ async def get_job_report(
         "overall_score": overall,
         "skill_scores": avg_skill_scores,
         "readiness_percentage": readiness,
-        "ai_summary": test_result.ai_summary,
+        "ai_summary": clean_ai_text(test_result.ai_summary),
         "improvement_roadmap": roadmap,
     }

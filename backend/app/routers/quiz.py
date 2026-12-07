@@ -31,6 +31,7 @@ from app.services.evaluation_service import evaluate_answer, generate_session_su
 from app.services.performance_service import update_topic_performance
 from app.services.ai.gemini_client import generate_study_plan
 from app.services.ai.gemma_client import generate_grading, generate_summary
+from app.services.ai.ai_status import clean_text as _clean_ai_text
 from app.services.study_plan_utils import (
     TOPIC_WISE_PLAN_TYPE,
     TOPIC_WISE_TEST_SIZE,
@@ -568,8 +569,12 @@ async def complete_quiz(
 
     await db.commit()
 
-    # Fire background summary generation — does NOT block this response
+    # Fire background summary generation — does NOT block this response.
+    # Claim the "generating" flag first so the very first status poll can't
+    # mistake a just-started generation for a failed one.
     import asyncio
+    from app.services.ai import ai_status
+    await ai_status.claim(ai_status.summary_key(session_id))
     asyncio.create_task(
         run_and_store_summary(
             session_id=session_id,
@@ -610,8 +615,69 @@ async def get_summary_status(
     if not result_row:
         raise HTTPException(status_code=404, detail="Session result not found")
 
-    if result_row.ai_summary:
-        return {"status": "ready", "ai_summary": result_row.ai_summary}
+    from app.services.ai import ai_status
+
+    # A stored summary is final: it is returned as-is and Gemini is never re-called.
+    stored = ai_status.clean_text(result_row.ai_summary)
+    if stored:
+        return {"status": "ready", "ai_summary": stored}
+
+    if await ai_status.get_state(ai_status.summary_key(session_id)) == ai_status.GENERATING:
+        return {"status": "generating", "ai_summary": None}
+
+    # No summary and nothing running -> the last attempt failed (or the server
+    # restarted mid-generation). The UI offers a Regenerate button.
+    return {"status": "failed", "ai_summary": None}
+
+
+@router.post("/regenerate-summary")
+async def regenerate_summary(
+    session_id: str,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Manually re-run the AI summary for a session whose generation failed.
+
+    No-op (no Gemini call) if a valid summary is already stored or a generation
+    is already running.
+    """
+    import asyncio
+    from app.models.quiz import TestResult as _TR
+    from app.services.ai import ai_status
+    from app.services.evaluation_service import run_and_store_summary
+
+    result_q = await db.execute(
+        select(_TR).where(
+            _TR.session_id == uuid.UUID(session_id),
+            _TR.user_id == user.id,
+        )
+    )
+    result_row = result_q.scalar_one_or_none()
+    if not result_row:
+        raise HTTPException(status_code=404, detail="Session result not found")
+
+    stored = ai_status.clean_text(result_row.ai_summary)
+    if stored:
+        return {"status": "ready", "ai_summary": stored}
+
+    key = ai_status.summary_key(session_id)
+    state = await ai_status.get_state(key)
+    if state == ai_status.GENERATING:
+        return {"status": "generating", "ai_summary": None}
+    if state == ai_status.FAILED:
+        await ai_status.clear(key)
+    if not await ai_status.claim(key):  # lost a double-click race
+        return {"status": "generating", "ai_summary": None}
+
+    details = result_row.details or {}
+    asyncio.create_task(
+        run_and_store_summary(
+            session_id=session_id,
+            responses=details.get("responses", []),
+            theta_final=result_row.theta_final,
+            mode=details.get("mode") or "subject",
+        )
+    )
     return {"status": "generating", "ai_summary": None}
 
 
@@ -833,7 +899,7 @@ async def get_session_result(
         "total_score": result.total_score,
         "max_score": result.max_score,
         "theta_final": result.theta_final,
-        "ai_summary": result.ai_summary,
+        "ai_summary": _clean_ai_text(result.ai_summary),
         "answered": answered,
         "total_questions": total_questions,
         "correct_count": correct_count,

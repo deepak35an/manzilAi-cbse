@@ -1,13 +1,15 @@
 import { useState } from 'react'
 import { useParams, Link } from 'react-router-dom'
-import { useQuery } from '@tanstack/react-query'
-import { getPerformanceReport, getStudentDashboard } from '@/services/studentApi'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { getPerformanceReport, getStudentDashboard, regeneratePerformanceReport } from '@/services/studentApi'
 import { STUDENT_ROUTES } from '@/lib/constants'
 import { BarChart3, TrendingUp, TrendingDown, Sparkles, ChevronRight, ChevronDown } from 'lucide-react'
 import AiReportFormatter from '@/components/ui/AiReportFormatter'
+import AiRegenerateNotice from '@/components/ui/AiRegenerateNotice'
 
 export default function StrengthWeakness() {
   const { id: planId } = useParams<{ id: string }>()
+  const queryClient = useQueryClient()
 
   // ── Metadata query (dashboard) — used only to know is_cuet and cuet_subjects ──
   const { data: dashData } = useQuery({
@@ -32,7 +34,17 @@ export default function StrengthWeakness() {
     queryKey: ['performance-report', planId],
     queryFn: () => getPerformanceReport(planId, false),
     enabled: !!planId,
-    refetchInterval: (query) => (query.state.data?.ai_summary ? false : 3000),
+    // Poll only while the report is being generated. Stop once it is stored or
+    // has failed — a failed report is retried only via the Regenerate button.
+    refetchInterval: (query) => {
+      const d = query.state.data
+      return d?.ai_summary || d?.ai_status === 'failed' ? false : 3000
+    },
+  })
+
+  const regenerate = useMutation({
+    mutationFn: () => regeneratePerformanceReport(planId),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['performance-report', planId] }),
   })
 
   // ── Query 2: Subject-level (DYNAMIC) — keyed by selectedPlanId ───────────────
@@ -53,6 +65,7 @@ export default function StrengthWeakness() {
 
   // AI report always comes from the stable journey query — never changes on subject switch
   const aiSummary = journeyReport?.ai_summary
+  const aiFailed = !aiSummary && journeyReport?.ai_status === 'failed' && !regenerate.isPending
 
   // Label for what S&W data is currently shown
   const currentLabel = isCuet
@@ -187,6 +200,12 @@ export default function StrengthWeakness() {
         </div>
         {aiSummary ? (
           <AiReportFormatter text={aiSummary} />
+        ) : aiFailed ? (
+          <AiRegenerateNotice
+            onRegenerate={() => regenerate.mutate()}
+            loading={regenerate.isPending}
+            message="We couldn't generate your AI performance report."
+          />
         ) : (
           <div className="flex items-center gap-3 p-4 bg-primary-50/50 rounded-xl text-xs text-primary-700 font-medium animate-pulse">
             <Sparkles className="w-4 h-4 text-primary-600 shrink-0 animate-spin" />
