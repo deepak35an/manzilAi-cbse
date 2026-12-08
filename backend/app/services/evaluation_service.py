@@ -3,6 +3,7 @@ import re
 from typing import Optional
 
 from app.services.ai.gemma_client import generate_grading, generate_summary
+from app.services.ai.usage import usage_scope
 from app.services.question_service import get_difficulty_value
 from app.utils.logging import logger
 
@@ -54,6 +55,7 @@ async def evaluate_answer(
     question: dict,
     answer: str,
     mode: str = "subject",
+    user_id=None,
 ) -> dict:
     """
     Evaluate a student answer.
@@ -131,13 +133,14 @@ async def evaluate_answer(
         }
 
     # Fallback to Gemini for subjective/other questions
-    result = await generate_grading(
-        question_text=_get_question_text(question),
-        correct_answer=correct_answer or "Not provided",
-        student_answer=answer or "No answer",
-        difficulty=get_difficulty_value(question),
-        mode=mode,
-    )
+    with usage_scope(user_id=user_id, feature="grading"):
+        result = await generate_grading(
+            question_text=_get_question_text(question),
+            correct_answer=correct_answer or "Not provided",
+            student_answer=answer or "No answer",
+            difficulty=get_difficulty_value(question),
+            mode=mode,
+        )
 
     return {
         "score": result.get("score", 0.0),
@@ -165,6 +168,7 @@ async def run_and_store_summary(
     responses: list,
     theta_final: float,
     mode: str,
+    user_id=None,
 ) -> None:
     """
     Background task: generate a session summary via Gemini and persist it to
@@ -182,7 +186,9 @@ async def run_and_store_summary(
     status_key = ai_status.summary_key(session_id)
     logger.info("summary_bg_task_started", session_id=session_id)
 
-    summary = await generate_session_summary(responses, theta_final, mode)
+    # Scope is set here (inside the task) so tokens are attributed to the student.
+    with usage_scope(user_id=user_id, feature="summary"):
+        summary = await generate_session_summary(responses, theta_final, mode)
     if not summary:
         # Nothing is written to the DB. The UI shows "Regenerate"; Gemini is not
         # called again until the user clicks it.

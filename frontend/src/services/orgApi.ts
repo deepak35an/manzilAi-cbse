@@ -243,6 +243,61 @@ export interface OrgStudentPerformanceReport {
 export const getOrgStudentPerformanceReport = (studentId: string, params?: { plan_id?: string; duration_months?: number }) =>
   api.get<OrgStudentPerformanceReport>(`/org/students/${studentId}/performance-report`, { params }).then((r) => r.data)
 
+// ── AI usage (LLM context length: input + output tokens) ─────────────────────
+
+export interface AiUsageTotals {
+  input_tokens: number
+  output_tokens: number
+  total_tokens: number
+  calls: number
+}
+
+export interface AiUsageByFeature extends AiUsageTotals {
+  feature: string
+}
+
+export interface OrgAiUsageStudent extends AiUsageTotals {
+  student_id: string
+  name: string
+  phone: string
+  class_name: string | null
+  section: string | null
+  last_used: string | null
+}
+
+export interface OrgAiUsage {
+  /** null = all time */
+  period_days: number | null
+  totals: AiUsageTotals
+  by_feature: AiUsageByFeature[]
+  students: OrgAiUsageStudent[]
+  /** Usage not tied to a current student (admin question-bank generation, removed students). */
+  other: AiUsageTotals
+}
+
+/** days = 0 means all time. */
+export const getOrgAiUsage = (days = 30) =>
+  api.get<OrgAiUsage>('/org/ai-usage', { params: { days } }).then((r) => r.data)
+
+export interface OrgStudentAiUsage {
+  student_id: string
+  name: string
+  period_days: number | null
+  totals: AiUsageTotals
+  by_feature: AiUsageByFeature[]
+  recent: {
+    created_at: string
+    feature: string
+    model: string
+    input_tokens: number
+    output_tokens: number
+    total_tokens: number
+  }[]
+}
+
+export const getOrgStudentAiUsage = (studentId: string, days = 30) =>
+  api.get<OrgStudentAiUsage>(`/org/students/${studentId}/ai-usage`, { params: { days } }).then((r) => r.data)
+
 export interface OrgTopicItem {
   topic: string
   subject: string

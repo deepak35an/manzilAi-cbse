@@ -15,6 +15,7 @@ from typing import List, Optional
 
 import httpx
 from app.config import settings
+from app.services.ai.usage import record_usage
 from app.utils.logging import logger
 
 GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/models"
@@ -114,7 +115,11 @@ async def generate_text(
                 if response.status_code == 200:
                     if model_idx > 0:
                         logger.warning("gemini_used_fallback_model", model=model)
-                    return _extract_text(response.json())
+                    body = response.json()
+                    # Count tokens even if the text turns out to be empty/blocked:
+                    # the prompt was still consumed.
+                    await record_usage(body, model)
+                    return _extract_text(body)
 
                 # Do NOT use raise_for_status(): its message embeds the request URL.
                 last_error = f"{model} HTTP {response.status_code}: {(response.text or '')[:300]}"

@@ -1,5 +1,5 @@
 import { Link, useLocation } from 'react-router-dom'
-import { Home, BookOpen, Users, BarChart3, Settings, Briefcase, FileText, FolderOpen, GraduationCap, ChevronLeft } from 'lucide-react'
+import { Home, BookOpen, Users, BarChart3, Settings, Briefcase, FileText, FolderOpen, GraduationCap, ChevronLeft, Sparkles } from 'lucide-react'
 import { useAuthStore } from '../../store/authStore'
 import { useUiStore } from '../../store/uiStore'
 import { cn } from '../../lib/utils'
@@ -15,6 +15,7 @@ const orgLinks = [
   { to: '/org/dashboard', icon: Home, label: 'Dashboard' },
   { to: '/org/students', icon: Users, label: 'Students' },
   { to: '/org/question-banks', icon: BookOpen, label: 'Question Banks' },
+  { to: '/org/ai-usage', icon: Sparkles, label: 'AI Usage' },
 ]
 
 const adminLinks = [

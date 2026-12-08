@@ -13,6 +13,7 @@ from app.schemas.job import (
     JobReportResponse,
 )
 from app.services.job_service import parse_jd, parse_jd_pdf, generate_job_questions, get_job_report
+from app.services.ai.usage import usage_scope
 
 router = APIRouter()
 
@@ -22,7 +23,8 @@ async def parse_jd_endpoint(
     request: ParseJdRequest,
     user: User = Depends(get_current_user),
 ):
-    result = await parse_jd(request.job_description)
+    with usage_scope(user_id=user.id, feature="job"):
+        result = await parse_jd(request.job_description)
     return ParseJdResponse(**result)
 
 
@@ -33,7 +35,8 @@ async def parse_jd_pdf_endpoint(
     user: User = Depends(get_current_user),
 ):
     pdf_bytes = await file.read()
-    result = await parse_jd_pdf(pdf_bytes, description)
+    with usage_scope(user_id=user.id, feature="job"):
+        result = await parse_jd_pdf(pdf_bytes, description)
     return ParseJdResponse(**result)
 
 
@@ -43,13 +46,14 @@ async def generate_questions_endpoint(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    result = await generate_job_questions(
-        skills=request.skills,
-        difficulty=request.difficulty,
-        count=request.count,
-        user_id=str(user.id),
-        db=db,
-    )
+    with usage_scope(user_id=user.id, feature="job"):
+        result = await generate_job_questions(
+            skills=request.skills,
+            difficulty=request.difficulty,
+            count=request.count,
+            user_id=str(user.id),
+            db=db,
+        )
     return GenerateQuestionsResponse(**result)
 
 

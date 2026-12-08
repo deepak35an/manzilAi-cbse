@@ -1376,12 +1376,14 @@ async def request_question_bank(
 ):
     task_id = str(uuid.uuid4())
     pdf_bytes = await file.read()
-    result = await process_pdf(
-        pdf_bytes=pdf_bytes,
-        task_id=task_id,
-        source_type=request.source_type,
-        subject=request.subject,
-    )
+    from app.services.ai.usage import usage_scope
+    with usage_scope(user_id=user.id, org_id=user.org_id, feature="question_generation"):
+        result = await process_pdf(
+            pdf_bytes=pdf_bytes,
+            task_id=task_id,
+            source_type=request.source_type,
+            subject=request.subject,
+        )
     return RequestQuestionBankResponse(
         task_id=task_id,
         status=result.get("status", "processing"),
@@ -1934,7 +1936,10 @@ async def get_org_student_performance_report(
         ai_summary = cached_report
     else:
         try:
-            ai_summary = await generate_performance_report(strengths, weaknesses)
+            # Tokens are attributed to the student the report is about.
+            from app.services.ai.usage import usage_scope
+            with usage_scope(user_id=student.id, org_id=user.org_id, feature="performance_report"):
+                ai_summary = await generate_performance_report(strengths, weaknesses)
         except Exception:
             # A Gemini outage must not break this endpoint, and an error message
             # is never stored as if it were a report.
@@ -2244,6 +2249,181 @@ async def get_org_topic_breakdown(
         "weaknesses": weaknesses,
         "all_topics": all_topics,
         "total_students_with_data": len(users_with_data)
+    }
+
+
+# ---------------------------------------------------------------------------
+# AI usage (LLM context length / tokens) per student
+# ---------------------------------------------------------------------------
+
+def _usage_cutoff(days: int) -> datetime | None:
+    """``days=0`` means all time."""
+    return datetime.utcnow() - timedelta(days=days) if days > 0 else None
+
+
+def _usage_aggregates():
+    from app.models.ai_usage import AiUsageLog as L
+    return (
+        func.coalesce(func.sum(L.input_tokens), 0),
+        func.coalesce(func.sum(L.output_tokens), 0),
+        func.coalesce(func.sum(L.total_tokens), 0),
+        func.count(L.id),
+    )
+
+
+def _usage_dict(inp, out, total, calls) -> dict:
+    return {
+        "input_tokens": int(inp or 0),
+        "output_tokens": int(out or 0),
+        "total_tokens": int(total or 0),
+        "calls": int(calls or 0),
+    }
+
+
+@router.get("/ai-usage")
+async def org_ai_usage(
+    days: int = Query(30, ge=0, le=3650, description="Look-back window in days; 0 = all time"),
+    user: User = Depends(require_role(["org_admin"])),
+    db: AsyncSession = Depends(get_db),
+):
+    """Token usage (input + output context length) of every student in the org.
+
+    Counts come straight from Gemini's usage metadata for each call. Usage that
+    does not belong to a current student (question-bank generation by admins,
+    removed students) is reported under ``other`` so the totals always add up.
+    """
+    from app.models.ai_usage import AiUsageLog as L
+
+    conds = [L.org_id == user.org_id]
+    cutoff = _usage_cutoff(days)
+    if cutoff:
+        conds.append(L.created_at >= cutoff)
+
+    aggs = _usage_aggregates()
+
+    total_row = (await db.execute(select(*aggs).where(*conds))).one()
+
+    # Per-feature breakdown for the whole org
+    feat_rows = (
+        await db.execute(
+            select(L.feature, *aggs).where(*conds).group_by(L.feature).order_by(func.sum(L.total_tokens).desc())
+        )
+    ).all()
+
+    # Usage per user (only rows tied to a user)
+    per_user_rows = (
+        await db.execute(
+            select(L.user_id, *aggs, func.max(L.created_at))
+            .where(*conds, L.user_id.isnot(None))
+            .group_by(L.user_id)
+        )
+    ).all()
+    usage_by_user = {r[0]: r for r in per_user_rows}
+
+    # All students of the org (including those with zero usage)
+    students = (
+        await db.execute(
+            select(User).where(User.org_id == user.org_id, User.role == UserRole.student)
+        )
+    ).scalars().all()
+
+    student_items = []
+    student_ids = set()
+    sum_in = sum_out = sum_total = sum_calls = 0
+    for s in students:
+        student_ids.add(s.id)
+        r = usage_by_user.get(s.id)
+        d = _usage_dict(r[1], r[2], r[3], r[4]) if r else _usage_dict(0, 0, 0, 0)
+        sum_in += d["input_tokens"]
+        sum_out += d["output_tokens"]
+        sum_total += d["total_tokens"]
+        sum_calls += d["calls"]
+        meta = s.metadata_ or {}
+        student_items.append({
+            "student_id": str(s.id),
+            "name": s.name,
+            "phone": s.phone,
+            "class_name": meta.get("class"),
+            "section": meta.get("section"),
+            **d,
+            "last_used": r[5].isoformat() if r and r[5] else None,
+        })
+    student_items.sort(key=lambda x: x["total_tokens"], reverse=True)
+
+    totals = _usage_dict(*total_row)
+    other = {
+        "input_tokens": max(totals["input_tokens"] - sum_in, 0),
+        "output_tokens": max(totals["output_tokens"] - sum_out, 0),
+        "total_tokens": max(totals["total_tokens"] - sum_total, 0),
+        "calls": max(totals["calls"] - sum_calls, 0),
+    }
+
+    return {
+        "period_days": days or None,
+        "totals": totals,
+        "by_feature": [{"feature": r[0], **_usage_dict(*r[1:5])} for r in feat_rows],
+        "students": student_items,
+        # Question-bank generation by admins, removed students, etc.
+        "other": other,
+    }
+
+
+@router.get("/students/{student_id}/ai-usage")
+async def org_student_ai_usage(
+    student_id: str,
+    days: int = Query(30, ge=0, le=3650, description="Look-back window in days; 0 = all time"),
+    user: User = Depends(require_role(["org_admin"])),
+    db: AsyncSession = Depends(get_db),
+):
+    """Token usage of one student: totals, per-feature split and the latest calls."""
+    from app.models.ai_usage import AiUsageLog as L
+
+    try:
+        sid = uuid.UUID(student_id)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid student id")
+
+    student = (
+        await db.execute(
+            select(User).where(User.id == sid, User.org_id == user.org_id, User.role == UserRole.student)
+        )
+    ).scalar_one_or_none()
+    if not student:
+        raise HTTPException(status_code=404, detail="Student not found in your organization")
+
+    conds = [L.user_id == sid]
+    cutoff = _usage_cutoff(days)
+    if cutoff:
+        conds.append(L.created_at >= cutoff)
+
+    aggs = _usage_aggregates()
+    total_row = (await db.execute(select(*aggs).where(*conds))).one()
+    feat_rows = (
+        await db.execute(
+            select(L.feature, *aggs).where(*conds).group_by(L.feature).order_by(func.sum(L.total_tokens).desc())
+        )
+    ).all()
+    recent = (
+        await db.execute(select(L).where(*conds).order_by(L.created_at.desc()).limit(20))
+    ).scalars().all()
+
+    return {
+        "student_id": str(sid),
+        "name": student.name,
+        "period_days": days or None,
+        "totals": _usage_dict(*total_row),
+        "by_feature": [{"feature": r[0], **_usage_dict(*r[1:5])} for r in feat_rows],
+        "recent": [
+            {
+                "created_at": c.created_at.isoformat(),
+                "feature": c.feature,
+                "model": c.model,
+                "input_tokens": c.input_tokens,
+                "output_tokens": c.output_tokens,
+                "total_tokens": c.total_tokens,
+            }
+            for c in recent
+        ],
     }
 
 

@@ -9,6 +9,7 @@ import Modal from '../../components/ui/Modal'
 import Button from '../../components/ui/Button'
 import { getOrgStudentDetail, getOrgStudentHistory, getOrgStudentPerformanceReport, resetStudentCredentials, revealStudentPassword } from '../../services/orgApi'
 import PerformanceChart from '../../components/ui/PerformanceChart'
+import StudentAiUsageCard from '../../components/org/StudentAiUsageCard'
 import { formatDate } from '../../lib/utils'
 
 export default function StudentDetails() {
@@ -546,6 +547,9 @@ export default function StudentDetails() {
           </Link>
         )}
       </div>
+
+      {/* AI context-length usage (input / output tokens) for this student */}
+      <StudentAiUsageCard studentId={studentId!} />
     </div>
   )
 }

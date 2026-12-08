@@ -6,6 +6,7 @@ from app.models.voice import VoiceAnalysis
 from app.models.job import JobEvaluation
 from app.models.notification import Notification
 from app.models.student_credentials import StudentCredentials
+from app.models.ai_usage import AiUsageLog
 
 __all__ = [
     "User",
@@ -21,5 +22,6 @@ __all__ = [
     "JobEvaluation",
     "Notification",
     "StudentCredentials",
+    "AiUsageLog",
 ]
 

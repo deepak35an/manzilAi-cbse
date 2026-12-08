@@ -18,6 +18,7 @@ from app.utils.helpers import average_marks, result_marks
 from app.services.performance_service import get_strengths_weaknesses
 from app.services.ai import ai_status
 from app.services.ai.ai_status import clean_text as clean_ai_text
+from app.services.ai.usage import usage_scope
 
 router = APIRouter()
 
@@ -607,7 +608,8 @@ async def _async_generate_and_cache_ai_report(
             cross_strengths = cross_perf.get("strengths", [])
             cross_weaknesses = cross_perf.get("weaknesses", [])
             # Raises on failure -> handled below; nothing is cached on error.
-            ai_summary = await generate_performance_report(cross_strengths, cross_weaknesses)
+            with usage_scope(user_id=user_id, feature="performance_report"):
+                ai_summary = await generate_performance_report(cross_strengths, cross_weaknesses)
 
             if ai_summary:
                 journey_summaries_stmt = select(PerformanceSummary).where(PerformanceSummary.user_id == user_id)
@@ -1057,7 +1059,8 @@ async def cuet_performance(
             else:
                 from app.services.ai.gemma_client import generate_performance_report
                 try:
-                    ai_summary = await generate_performance_report(strengths, weaknesses)
+                    with usage_scope(user_id=user.id, feature="performance_report"):
+                        ai_summary = await generate_performance_report(strengths, weaknesses)
                     await ai_status.clear(status_key)
                     if first_summary is not None:
                         first_summary.ai_report = ai_summary

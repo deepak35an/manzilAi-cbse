@@ -32,6 +32,7 @@ from app.services.performance_service import update_topic_performance
 from app.services.ai.gemini_client import generate_study_plan
 from app.services.ai.gemma_client import generate_grading, generate_summary
 from app.services.ai.ai_status import clean_text as _clean_ai_text
+from app.services.ai.usage import usage_scope
 from app.services.study_plan_utils import (
     TOPIC_WISE_PLAN_TYPE,
     TOPIC_WISE_TEST_SIZE,
@@ -312,7 +313,9 @@ async def submit_answer(
         )
         raise HTTPException(status_code=404, detail="Question not found in session")
 
-    eval_result = await evaluate_answer(question, request.answer, state.get("mode", "subject"))
+    eval_result = await evaluate_answer(
+        question, request.answer, state.get("mode", "subject"), user_id=user.id
+    )
 
     response = UserResponse(
         id=uuid.uuid4(),
@@ -581,6 +584,7 @@ async def complete_quiz(
             responses=details_responses,
             theta_final=state["theta"],
             mode=state.get("mode", "subject"),
+            user_id=user.id,
         )
     )
 
@@ -676,6 +680,7 @@ async def regenerate_summary(
             responses=details.get("responses", []),
             theta_final=result_row.theta_final,
             mode=details.get("mode") or "subject",
+            user_id=user.id,
         )
     )
     return {"status": "generating", "ai_summary": None}
@@ -998,7 +1003,8 @@ async def generate_plan_endpoint(
         topic_table_str = "\n".join(table_lines)
 
         duration_weeks = request.duration_months * 4
-        plan_text = await generate_study_plan(duration_weeks, topic_table_str, request.topic_proficiency)
+        with usage_scope(user_id=user.id, feature="study_plan"):
+            plan_text = await generate_study_plan(duration_weeks, topic_table_str, request.topic_proficiency)
 
         template = StudyPlanTemplate(
             exam=exam_key,
