@@ -47,6 +47,7 @@ import AdminDashboard from "./pages/admin/AdminDashboard";
 import ContentManagement from "./pages/admin/ContentManagement";
 import OrgManagement from "./pages/admin/OrgManagement";
 import AdminOrgView from "./pages/admin/AdminOrgView";
+import AdminAiUsage from "./pages/admin/AdminAiUsage";
 import AdminOrgDetailTopicBreakdown from "./pages/admin/AdminOrgDetailTopicBreakdown";
 
 export const router = createBrowserRouter([
@@ -226,6 +227,7 @@ export const router = createBrowserRouter([
           { path: "/admin/dashboard", element: <AdminDashboard /> },
           { path: "/admin/content", element: <ContentManagement /> },
           { path: "/admin/organizations", element: <OrgManagement /> },
+          { path: "/admin/ai-usage", element: <AdminAiUsage /> },
           { path: "/admin/org/:orgId", element: <AdminOrgView /> },
           { path: "/admin/org/:orgId/detail-topic-breakdown", element: <AdminOrgDetailTopicBreakdown /> },
         ],

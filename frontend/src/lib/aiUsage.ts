@@ -23,6 +23,13 @@ export const formatTokensCompact = (n: number) => {
   return String(v)
 }
 
+/** 0.0042 -> "$0.0042", 12.5 -> "$12.50" (USD estimate). */
+export const formatCost = (n: number) => {
+  const v = n || 0
+  if (v === 0) return '$0.00'
+  return `$${v.toFixed(v < 1 ? 4 : 2)}`
+}
+
 export const USAGE_PERIODS: { label: string; days: number }[] = [
   { label: '7 days', days: 7 },
   { label: '30 days', days: 30 },

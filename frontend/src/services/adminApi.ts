@@ -1,7 +1,7 @@
 import api from './api'
 import type { FolderTree, ContentRegistryItem } from '../types/admin'
 import type { Organization } from '../types/org'
-import type { ScoreDistBucket } from './orgApi'
+import type { ScoreDistBucket, AiUsageTotals } from './orgApi'
 
 export const getContentTree = () =>
   api.get<FolderTree[]>('/admin/content').then((r) => r.data)
@@ -80,3 +80,73 @@ export interface AdminOrgTopicBreakdownData {
 
 export const getAdminOrgTopicBreakdown = (orgId: string, exam?: string) =>
   api.get<AdminOrgTopicBreakdownData>(`/org/admin-view/${orgId}/topic-breakdown`, { params: exam ? { exam } : {} }).then((r) => r.data)
+
+// ── AI usage (LLM tokens per organization, for expense analysis) ─────────────
+
+export interface AdminAiUsageTotals extends AiUsageTotals {
+  /** Estimated USD cost; 0 unless pricing is configured on the server. */
+  cost: number
+}
+
+export interface AdminAiUsagePricing {
+  configured: boolean
+  currency: string
+  input_per_million: number
+  output_per_million: number
+}
+
+export interface AdminAiUsagePoint extends AdminAiUsageTotals {
+  bucket: string
+  label: string
+}
+
+export interface AdminAiUsageOrg extends AdminAiUsageTotals {
+  org_id: string
+  name: string
+  is_active: boolean
+  students: number
+  share_pct: number
+  last_used: string | null
+}
+
+export interface AdminAiUsage {
+  /** null = all time */
+  period_days: number | null
+  granularity: 'day' | 'month'
+  pricing: AdminAiUsagePricing
+  totals: AdminAiUsageTotals
+  by_feature: (AdminAiUsageTotals & { feature: string })[]
+  by_model: (AdminAiUsageTotals & { model: string })[]
+  organizations: AdminAiUsageOrg[]
+  /** Usage not tied to a live organization (platform-level generation, deleted orgs). */
+  unattributed: AdminAiUsageTotals
+  series: AdminAiUsagePoint[]
+}
+
+/** days = 0 means all time. */
+export const getAdminAiUsage = (days = 30) =>
+  api.get<AdminAiUsage>('/admin/ai-usage', { params: { days } }).then((r) => r.data)
+
+export interface AdminOrgAiUsageUser extends AdminAiUsageTotals {
+  user_id: string
+  name: string
+  phone: string
+  role: string
+  last_used: string | null
+}
+
+export interface AdminOrgAiUsage {
+  org_id: string
+  name: string
+  period_days: number | null
+  granularity: 'day' | 'month'
+  pricing: AdminAiUsagePricing
+  totals: AdminAiUsageTotals
+  by_feature: (AdminAiUsageTotals & { feature: string })[]
+  users: AdminOrgAiUsageUser[]
+  other: AdminAiUsageTotals
+  series: AdminAiUsagePoint[]
+}
+
+export const getAdminOrgAiUsage = (orgId: string, days = 30) =>
+  api.get<AdminOrgAiUsage>(`/admin/ai-usage/organizations/${orgId}`, { params: { days } }).then((r) => r.data)

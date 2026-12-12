@@ -19,6 +19,10 @@ class Settings(BaseSettings):
     # Comma-separated models tried in order if GEMINI_MODEL is overloaded (503/429)
     # or timing out. Set to empty to disable fallback.
     GEMINI_FALLBACK_MODELS: str = "gemini-3.5-flash,gemini-3.5-flash-lite"
+    # Optional pricing (USD per 1M tokens) used ONLY for the super-admin cost
+    # estimate. Leave at 0 to show token counts without a cost figure.
+    GEMINI_INPUT_PRICE_PER_M: float = 0.0
+    GEMINI_OUTPUT_PRICE_PER_M: float = 0.0
     SARVAM_API_KEY: str = ""
 
     CONTENT_STORAGE_PATH: str = "./data"

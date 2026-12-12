@@ -1,6 +1,6 @@
 from typing import List
 
-from fastapi import APIRouter, Depends, UploadFile, File, Form
+from fastapi import APIRouter, Depends, UploadFile, File, Form, Query
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 import redis.asyncio as aioredis
@@ -303,6 +303,29 @@ async def delete_organization_endpoint(
     db: AsyncSession = Depends(get_db),
 ):
     return await delete_organization(org_id, db)
+
+
+@router.get("/ai-usage")
+async def admin_ai_usage(
+    days: int = Query(30, ge=0, le=3650, description="Look-back window in days; 0 = all time"),
+    user: User = Depends(require_role(["super_admin"])),
+    db: AsyncSession = Depends(get_db),
+):
+    """Platform-wide LLM token usage (input + output) per organization, with a time series."""
+    from app.services.ai.usage_report import platform_usage
+    return await platform_usage(db, days)
+
+
+@router.get("/ai-usage/organizations/{org_id}")
+async def admin_org_ai_usage(
+    org_id: str,
+    days: int = Query(30, ge=0, le=3650, description="Look-back window in days; 0 = all time"),
+    user: User = Depends(require_role(["super_admin"])),
+    db: AsyncSession = Depends(get_db),
+):
+    """LLM token usage of a single organization: totals, features, series and top users."""
+    from app.services.ai.usage_report import organization_usage
+    return await organization_usage(db, org_id, days)
 
 
 @router.get("/platform-stats")

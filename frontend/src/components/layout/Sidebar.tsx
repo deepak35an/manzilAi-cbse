@@ -22,6 +22,7 @@ const adminLinks = [
   { to: '/admin/dashboard', icon: Home, label: 'Dashboard' },
   { to: '/admin/content', icon: FolderOpen, label: 'Content' },
   { to: '/admin/organizations', icon: Users, label: 'Organizations' },
+  { to: '/admin/ai-usage', icon: Sparkles, label: 'AI Usage' },
 ]
 
 
