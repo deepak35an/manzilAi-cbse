@@ -132,11 +132,9 @@ async def _previous_question_ids_for_unit(
 
 def _unit_label(plan_obj: dict, unit_number: int, test_number: int = 1) -> str:
     """Human-readable label for a week or topic-unit test."""
-    if is_topic_wise_plan(plan_obj):
-        _, labels, _ = extract_targets_for_unit(plan_obj, unit_number, topic_wise=True)
-        name = labels[0] if labels else f"Topic {unit_number}"
-        return name
-    return f"W-{unit_number} Test {test_number}"
+    from app.services.study_plan_utils import unit_label
+
+    return unit_label(plan_obj, unit_number, test_number)
 
 
 async def _resolve_cuet_duration(

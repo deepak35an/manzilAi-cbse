@@ -216,6 +216,32 @@ def extract_targets_for_unit(
     return targets, labels, {"weightage": weightage}
 
 
+def unit_label(plan_obj: dict | None, unit_number: int, test_number: int = 1) -> str:
+    """Human-readable label for a week or topic-unit test (shared across APIs)."""
+    if plan_obj and is_topic_wise_plan(plan_obj):
+        _, labels, _ = extract_targets_for_unit(plan_obj, unit_number, topic_wise=True)
+        return labels[0] if labels else f"Topic {unit_number}"
+    return f"W-{unit_number} Test {test_number}"
+
+
+def resolve_session_test_name(
+    plan_obj: dict | None,
+    *,
+    week_number: int | None,
+    test_number: int | None = 1,
+    exam_title: str | None = None,
+    mode: str | None = None,
+) -> str:
+    """Canonical display name for a quiz/test session — same string everywhere."""
+    if week_number:
+        return unit_label(plan_obj, int(week_number), test_number or 1)
+    if exam_title:
+        return exam_title
+    if mode:
+        return f"{str(mode).upper()} Evaluation"
+    return "Evaluation"
+
+
 def tests_required_for_plan(plan_obj: dict, duration_months: int | None) -> int:
     """How many sub-tests unlock the unit (week or topic). Topic-wise = 1."""
     if is_topic_wise_plan(plan_obj):

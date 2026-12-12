@@ -265,6 +265,19 @@ async def student_dashboard(
     )
     recent_records = recent_q.all()
 
+    # Resolve proper test names from each session's study-plan template
+    from app.models.quiz import StudyPlanTemplate
+    from app.services.study_plan_utils import parse_plan_json, resolve_session_test_name
+
+    recent_plan_ids = {r[3] for r in recent_records if r[3]}
+    recent_plan_objs: dict = {}
+    if recent_plan_ids:
+        tmpl_q = await db.execute(
+            select(StudyPlanTemplate).where(StudyPlanTemplate.id.in_(recent_plan_ids))
+        )
+        for tmpl in tmpl_q.scalars().all():
+            recent_plan_objs[tmpl.id] = parse_plan_json(tmpl.plan)
+
     # ── 3. Topic summaries (plan-scoped by plan_id exact match) ─────────────
     summaries_stmt = select(PerformanceSummary).where(PerformanceSummary.user_id == user.id)
     if target_tmpl_ids:
@@ -292,14 +305,11 @@ async def student_dashboard(
                 "plan_id": str(r[3]) if r[3] else None,  # from QuizSession
                 "test_number": r[4],   # from QuizSession
                 "exam_title": r[1] or "General Assessment",
-                "test_name": (
-                    (
-                        f"Topic {r[2]}"
-                        if plan_info and plan_info.get("plan_type") == "TOPIC_WISE_TESTS"
-                        else f"W-{r[2]} Test {r[4] or 1}"
-                    )
-                    if r[2]
-                    else (r[1] or "General Assessment")
+                "test_name": resolve_session_test_name(
+                    recent_plan_objs.get(r[3]) if r[3] else None,
+                    week_number=r[2],
+                    test_number=r[4],
+                    exam_title=r[1] or "General Assessment",
                 ),
             }
             for r in recent_records
@@ -329,16 +339,17 @@ async def student_history(
     user: User = Depends(require_role(["student"])),
     db: AsyncSession = Depends(get_db),
 ):
-    from app.services.study_plan_utils import is_topic_wise_plan, parse_plan_json
+    from app.models.quiz import StudyPlanTemplate
+    from app.services.study_plan_utils import (
+        get_topic_by_sequence,
+        is_topic_wise_plan,
+        parse_plan_json,
+        resolve_session_test_name,
+    )
 
     target_tmpl_ids: list[uuid.UUID] = []
-    up_obj = None
     if plan_id:
-        target_tmpl_ids, up_obj = await _get_target_template_ids(plan_id, user.id, db)
-
-    topic_wise = False
-    if up_obj and up_obj.template:
-        topic_wise = is_topic_wise_plan(parse_plan_json(up_obj.template.plan))
+        target_tmpl_ids, _ = await _get_target_template_ids(plan_id, user.id, db)
 
     base_stmt = (
         select(TestResult, QuizSession)
@@ -359,6 +370,15 @@ async def student_history(
     )
     rows = results_q.all()
 
+    plan_ids = {sess.plan_id for _, sess in rows if sess.plan_id}
+    plan_objs: dict = {}
+    if plan_ids:
+        tmpl_q = await db.execute(
+            select(StudyPlanTemplate).where(StudyPlanTemplate.id.in_(plan_ids))
+        )
+        for tmpl in tmpl_q.scalars().all():
+            plan_objs[tmpl.id] = parse_plan_json(tmpl.plan)
+
     items = []
     for r, sess in rows:
         details = r.details or {}
@@ -368,14 +388,20 @@ async def student_history(
         correct = sum(1 for resp in responses if resp.get("score", 0) > 0)
         accuracy = correct / attempted if attempted > 0 else 0.0
         mode = details.get("mode", "Mixed")
-        if sess.week_number:
-            test_name = (
-                f"Topic {sess.week_number}"
-                if topic_wise
-                else f"W-{sess.week_number} Test {sess.test_number or 1}"
-            )
-        else:
-            test_name = f"{mode.upper()} Evaluation"
+        plan_obj = plan_objs.get(sess.plan_id) if sess.plan_id else None
+        test_name = resolve_session_test_name(
+            plan_obj,
+            week_number=sess.week_number,
+            test_number=sess.test_number,
+            mode=mode,
+        )
+        topic_label = mode.capitalize()
+        if plan_obj and is_topic_wise_plan(plan_obj) and sess.week_number:
+            entry = get_topic_by_sequence(plan_obj, int(sess.week_number))
+            if entry and entry.get("topic"):
+                topic_label = entry["topic"]
+        elif test_name and sess.week_number:
+            topic_label = test_name
         items.append({
             "id": str(r.id),
             "session_id": str(r.session_id),
@@ -386,7 +412,7 @@ async def student_history(
             "details": r.details,
             "created_at": r.created_at.isoformat(),
             "test_name": test_name,
-            "topic": mode.capitalize(),
+            "topic": topic_label,
             "question_count": attempted,
             "accuracy": round(accuracy, 3),
             "week_number": sess.week_number,

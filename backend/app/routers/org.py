@@ -881,8 +881,16 @@ async def get_student_detail(
     avg_score = round(avg_score, 1)
 
     # 5. Fetch recent test results
+    from app.services.study_plan_utils import parse_plan_json, resolve_session_test_name
+
     tests_stmt = (
-        select(TestResult, ContentRegistry.title, QuizSession.week_number, QuizSession.test_number)
+        select(
+            TestResult,
+            ContentRegistry.title,
+            QuizSession.week_number,
+            QuizSession.test_number,
+            QuizSession.plan_id,
+        )
         .join(QuizSession, TestResult.session_id == QuizSession.id)
         .outerjoin(ContentRegistry, QuizSession.content_registry_id == ContentRegistry.id)
         .where(TestResult.user_id == student.id)
@@ -893,10 +901,16 @@ async def get_student_detail(
     tests_stmt = tests_stmt.order_by(TestResult.created_at.desc()).limit(15)
     res_tests = await db.execute(tests_stmt)
     test_rows = res_tests.all()
-    
+
+    detail_plan_objs = {
+        template.id: parse_plan_json(template.plan)
+        for _, template in plan_rows
+        if template
+    }
+
     recent_tests = []
     for row in test_rows:
-        r, title, week_number, test_number = row
+        r, title, week_number, test_number, sess_plan_id = row
         marks, max_marks = result_marks(r)
         recent_tests.append({
             "id": str(r.id),
@@ -906,10 +920,11 @@ async def get_student_detail(
             "max_marks": max_marks,
             "theta_final": r.theta_final,
             "created_at": r.created_at.isoformat(),
-            "test_name": (
-                f"W-{week_number} Test {test_number or 1}"
-                if week_number
-                else (title or "General Assessment")
+            "test_name": resolve_session_test_name(
+                detail_plan_objs.get(sess_plan_id) if sess_plan_id else None,
+                week_number=week_number,
+                test_number=test_number,
+                exam_title=title or "General Assessment",
             ),
         })
 
@@ -1650,6 +1665,8 @@ async def get_org_student_history(
         get_topic_by_sequence,
         is_topic_wise_plan,
         parse_plan_json,
+        resolve_session_test_name,
+        unit_label,
     )
 
     parsed_plans: dict = {}
@@ -1730,16 +1747,24 @@ async def get_org_student_history(
         if is_topic_wise_plan(plan_obj) and sess.week_number:
             entry = get_topic_by_sequence(plan_obj, int(sess.week_number))
             topic_name = str((entry or {}).get("topic") or "").strip()
-        if not topic_name:
-            topic_name = get_week_topics(template, sess.week_number, dur)
-        if not topic_name:
-            topic_name = _dominant_response_topic(responses)
-        if topic_name:
-            test_name = topic_name
-        elif sess.week_number:
-            test_name = f"W-{sess.week_number} Test {sess.test_number or 1}"
+            # Same label as quiz session-meta / student history
+            test_name = unit_label(plan_obj, int(sess.week_number), sess.test_number or 1)
         else:
-            test_name = f"{mode.upper()} Evaluation"
+            if not topic_name:
+                topic_name = get_week_topics(template, sess.week_number, dur)
+            if not topic_name:
+                topic_name = _dominant_response_topic(responses)
+            if topic_name:
+                test_name = topic_name
+            else:
+                test_name = resolve_session_test_name(
+                    plan_obj,
+                    week_number=sess.week_number,
+                    test_number=sess.test_number,
+                    mode=mode,
+                )
+        if is_topic_wise_plan(plan_obj) and not topic_name and sess.week_number:
+            topic_name = test_name
 
         items.append({
             "id": str(r.id),
