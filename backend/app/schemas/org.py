@@ -44,8 +44,13 @@ class OrgResponse(BaseModel):
     admin_email: Optional[str] = None
     admin_name: Optional[str] = None
     valid_until: Optional[datetime] = None
+    allowed_exams: Optional[List[str]] = None  # None = all tests allowed
 
     model_config = {"from_attributes": True}
+
+
+class OrgExamAccessRequest(BaseModel):
+    allowed_exams: Optional[List[str]] = None  # None = all tests allowed, [] = none
 
 
 class RequestQuestionBankRequest(BaseModel):

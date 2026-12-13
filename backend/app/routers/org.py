@@ -23,6 +23,7 @@ from app.schemas.org import (
 from app.schemas.content import ContentRegistryResponse
 from app.services.ingestion_service import process_pdf, get_staged_json, update_staged_json, confirm_staged_json
 from app.services.content_service import ROOT_FOLDER_MAP
+from app.services.exam_access import org_exam_catalog, validate_student_allocation
 from app.services.study_plan_utils import TOPIC_WISE_TEST_SIZE
 from app.utils.helpers import average_marks, normalize_phone, result_marks
 
@@ -972,6 +973,7 @@ async def add_student(
         raise HTTPException(status_code=400, detail="First name is required")
 
     email = request.email.strip().lower() if request.email and request.email.strip() else None
+    validate_student_allocation(user.organization, request.allocated_exams)
 
     from sqlalchemy.orm import selectinload
     from app.models.student_credentials import StudentCredentials
@@ -1267,7 +1269,8 @@ async def update_student(
         else:
             meta.pop("section", None)
     if request.allocated_exams is not None:
-        # Empty list means remove restriction (all exams allowed)
+        validate_student_allocation(user.organization, request.allocated_exams)
+        # Empty list means remove restriction (all of the org's exams allowed)
         if request.allocated_exams:
             meta["allocated_exams"] = request.allocated_exams
         else:
@@ -1337,50 +1340,10 @@ async def get_available_exams(
     user: User = Depends(require_role(["org_admin"])),
     db: AsyncSession = Depends(get_db),
 ):
-    """Return the list of PYQ exam subfolders accessible to this org (global + org-specific)."""
-    from app.models.content_registry import SourceType
-    stmt = (
-        select(ContentRegistry.subfolder)
-        .outerjoin(ContentAccess)
-        .where(
-            ContentRegistry.source_type == SourceType.pyq,
-            or_(
-                ContentRegistry.visibility == Visibility.global_,
-                ContentAccess.org_id == user.org_id
-            )
-        )
-        .distinct()
-    )
-    result = await db.execute(stmt)
-    db_exams = set(r for r in result.scalars().all() if r)
-
-    # Static list of platform-supported exams shown to all orgs for allocation
-    # (shown regardless of whether question bank content has been uploaded yet)
-    PLATFORM_EXAMS = [
-        "GATE_CSE_PYQ",
-        "CUET",
-        "CAT",
-        "Class 10 CBSE",
-        "CBSE_10_MATHEMATICS",
-        "CBSE_10_SCIENCE",
-        "CBSE_10_ENGLISH",
-        "CBSE_10_SOCIAL_SCIENCE",
-        "Class 12 CBSE",
-    ]
-
-    # Merge DB exams (org-specific content) with the static list
-    raw_exams = db_exams | set(PLATFORM_EXAMS)
-
-    # Normalize aliases (e.g. CUET_PYQ -> CUET) so only one unified "CUET" option is displayed
-    normalized_exams = set()
-    for exam in raw_exams:
-        if exam in ("CUET_PYQ", "CUET"):
-            normalized_exams.add("CUET")
-        else:
-            normalized_exams.add(exam)
-
-    all_exams = sorted(list(normalized_exams))
-    return all_exams
+    """Exams/tests this org may allocate to students (limited by the super admin's grant)."""
+    if not user.organization:
+        return []
+    return [item["key"] for item in await org_exam_catalog(db, user.organization)]
 
 
 @router.post("/request-question-bank", response_model=RequestQuestionBankResponse)

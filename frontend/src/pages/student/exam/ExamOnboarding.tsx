@@ -1,12 +1,13 @@
 import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { BookOpen, ChevronRight, ChevronLeft, Check, Loader2, CheckSquare, Square } from 'lucide-react'
-import { useMutation, useQuery } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   generateStudyPlan,
   enrollCuet,
   getAvailableCuetSubjects,
   getAvailableCbseSubjects,
+  getAccessibleExams,
 } from '@/services/quizApi'
 import { useExam } from '@/context/ExamContext'
 import {
@@ -34,7 +35,13 @@ const TOPIC_WISE_STEPS = ['Select Exam', 'Select Subjects', 'Creating Plan']
 
 export default function ExamOnboarding() {
   const navigate = useNavigate()
+  const queryClient = useQueryClient()
   const { addOrUpdateJourney, setActiveJourney } = useExam()
+
+  const refreshJourneys = () => {
+    queryClient.invalidateQueries({ queryKey: ['my-plans'] })
+    queryClient.invalidateQueries({ queryKey: ['my-cuet-plans'] })
+  }
 
   const [step, setStep] = useState(0)
   const [selectedExam, setSelectedExam] = useState('')
@@ -54,6 +61,12 @@ export default function ExamOnboarding() {
     queryFn: () => getAvailableCuetSubjects(duration),
     enabled: isCuet && step === 2,
   })
+
+  const { data: accessibleExams, isLoading: examsLoading } = useQuery({
+    queryKey: ['accessible-exams', EXAM_TYPES],
+    queryFn: () => getAccessibleExams(EXAM_TYPES),
+  })
+  const examOptions = accessibleExams ?? []
 
   const { data: availableCbseSubjects = [], isLoading: cbseSubjectsLoading } = useQuery({
     queryKey: ['cbse-subjects'],
@@ -98,6 +111,7 @@ export default function ExamOnboarding() {
       return { multi: false as const, results: [data] }
     },
     onSuccess: (payload) => {
+      refreshJourneys()
       const results = payload.results
       if (!results.length) {
         setError('No plans were created.')
@@ -128,6 +142,7 @@ export default function ExamOnboarding() {
   const enrollMutation = useMutation({
     mutationFn: () => enrollCuet({ duration_months: duration, subjects: selectedSubjects }),
     onSuccess: (data) => {
+      refreshJourneys()
       const primaryPlanId = data.subjects && data.subjects.length > 0 ? data.subjects[0].plan_id : null
       if (primaryPlanId) {
         const journey = {
@@ -235,8 +250,18 @@ export default function ExamOnboarding() {
                   <p className="text-sm text-gray-500">Which exam are you preparing for?</p>
                 </div>
               </div>
+              {examsLoading && (
+                <div className="flex justify-center py-6">
+                  <Loader2 className="w-6 h-6 animate-spin text-primary-500" />
+                </div>
+              )}
+              {!examsLoading && examOptions.length === 0 && (
+                <p className="text-sm text-gray-500 bg-gray-50 border border-gray-100 rounded-xl px-4 py-3">
+                  No exams have been assigned to you yet. Please contact your organization.
+                </p>
+              )}
               <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
-                {EXAM_TYPES.map((exam) => (
+                {examOptions.map((exam) => (
                   <button
                     key={exam}
                     onClick={() => { setSelectedExam(exam); setError(''); setProficiency({}); setSelectedSubjects([]) }}

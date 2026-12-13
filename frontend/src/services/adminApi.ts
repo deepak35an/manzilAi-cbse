@@ -1,6 +1,6 @@
 import api from './api'
 import type { FolderTree, ContentRegistryItem } from '../types/admin'
-import type { Organization } from '../types/org'
+import type { ExamCatalogItem, Organization } from '../types/org'
 import type { ScoreDistBucket, AiUsageTotals } from './orgApi'
 
 export const getContentTree = () =>
@@ -45,6 +45,17 @@ export const assignOrgAdmin = (orgId: string, phone: string) =>
 
 export const deleteOrganization = (orgId: string) =>
   api.delete(`/admin/organizations/${orgId}`).then((r) => r.data)
+
+export const getExamCatalog = () =>
+  api.get<ExamCatalogItem[]>('/admin/exam-catalog').then((r) => r.data)
+
+/** allowedExams = null gives the organization access to every test. */
+export const setOrgExamAccess = (orgId: string, allowedExams: string[] | null) =>
+  api
+    .put<{ org_id: string; allowed_exams: string[] | null }>(`/admin/organizations/${orgId}/exam-access`, {
+      allowed_exams: allowedExams,
+    })
+    .then((r) => r.data)
 
 export interface AdminOrgDashboardData {
   total_students: number

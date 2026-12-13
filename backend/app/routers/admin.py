@@ -15,7 +15,14 @@ from app.schemas.content import (
     ContentTreeResponse,
     UploadQuestionBankResponse,
 )
-from app.schemas.org import OrgCreateRequest, OrgUpdateRequest, OrgResponse, AssignAdminRequest
+from app.schemas.org import (
+    OrgCreateRequest,
+    OrgUpdateRequest,
+    OrgResponse,
+    AssignAdminRequest,
+    OrgExamAccessRequest,
+)
+from app.services.exam_access import exam_catalog, org_allowed_exams, set_org_allowed_exams
 from app.services.content_service import (
     create_subfolder,
     delete_subfolder,
@@ -208,6 +215,7 @@ async def create_organization_endpoint(
         admin_email=admin.email if admin else None,
         admin_name=admin.name if admin else None,
         valid_until=sub.valid_until if sub else None,
+        allowed_exams=org_allowed_exams(org),
     )
 
 
@@ -251,6 +259,7 @@ async def update_organization_endpoint(
         admin_email=admin.email if admin else None,
         admin_name=admin.name if admin else None,
         valid_until=sub.valid_until if sub else None,
+        allowed_exams=org_allowed_exams(org),
     )
 
 
@@ -283,7 +292,29 @@ async def toggle_organization_endpoint(
         admin_phone=admin.phone if admin else None,
         admin_name=admin.name if admin else None,
         valid_until=sub.valid_until if sub else None,
+        allowed_exams=org_allowed_exams(org),
     )
+
+
+@router.get("/exam-catalog")
+async def exam_catalog_endpoint(
+    user: User = Depends(require_role(["super_admin"])),
+    db: AsyncSession = Depends(get_db),
+):
+    """Every exam/test that can be granted to an organization."""
+    return await exam_catalog(db)
+
+
+@router.put("/organizations/{org_id}/exam-access")
+async def set_org_exam_access_endpoint(
+    org_id: str,
+    request: OrgExamAccessRequest,
+    user: User = Depends(require_role(["super_admin"])),
+    db: AsyncSession = Depends(get_db),
+):
+    """Set which tests an organization may use (``allowed_exams: null`` = all)."""
+    org = await set_org_allowed_exams(db, org_id, request.allowed_exams)
+    return {"org_id": str(org.id), "allowed_exams": org_allowed_exams(org)}
 
 
 @router.post("/organizations/{org_id}/assign-admin")

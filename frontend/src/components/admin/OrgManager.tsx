@@ -1,4 +1,4 @@
-import { Trash2, Calendar, Eye } from 'lucide-react'
+import { Trash2, Calendar, Eye, ListChecks } from 'lucide-react'
 import DataTable from '../ui/DataTable'
 import Badge from '../ui/Badge'
 import Button from '../ui/Button'
@@ -11,6 +11,7 @@ interface OrgManagerProps {
   onDelete: (id: string) => void
   onCreate: () => void
   onView: (org: Organization) => void
+  onManageTests: (org: Organization) => void
 }
 
 function ExpiryBadge({ validUntil }: { validUntil?: string | null }) {
@@ -44,7 +45,7 @@ function ExpiryBadge({ validUntil }: { validUntil?: string | null }) {
   )
 }
 
-export default function OrgManager({ organizations, onEdit, onDelete, onCreate, onView }: OrgManagerProps) {
+export default function OrgManager({ organizations, onEdit, onDelete, onCreate, onView, onManageTests }: OrgManagerProps) {
   const columns = [
     { key: 'name', header: 'Name' },
     { key: 'admin', header: 'Admin Contact', render: (org: Organization) => (
@@ -56,6 +57,17 @@ export default function OrgManager({ organizations, onEdit, onDelete, onCreate, 
     )},
     { key: 'valid_until', header: 'Plan Expires', render: (org: Organization) => (
       <ExpiryBadge validUntil={org.valid_until} />
+    )},
+    { key: 'allowed_exams', header: 'Tests', render: (org: Organization) => (
+      <button
+        type="button"
+        onClick={() => onManageTests(org)}
+        className="inline-flex items-center gap-1.5 text-xs font-medium text-primary-600 hover:text-primary-700"
+        title="Manage test access"
+      >
+        <ListChecks className="w-3.5 h-3.5" />
+        {org.allowed_exams == null ? 'All tests' : `${org.allowed_exams.length} selected`}
+      </button>
     )},
     { key: 'is_active', header: 'Status', render: (org: Organization) =>
       <Badge variant={org.is_active ? 'success' : 'error'}>{org.is_active ? 'Active' : 'Inactive'}</Badge> },

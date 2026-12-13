@@ -33,11 +33,11 @@ from app.services.ai.gemini_client import generate_study_plan
 from app.services.ai.gemma_client import generate_grading, generate_summary
 from app.services.ai.ai_status import clean_text as _clean_ai_text
 from app.services.ai.usage import usage_scope
+from app.services.exam_access import ensure_exam_access, user_can_access_exam
 from app.services.study_plan_utils import (
     TOPIC_WISE_PLAN_TYPE,
     TOPIC_WISE_TEST_SIZE,
     content_subfolders_for_exam,
-    exam_allocation_matches,
     extract_targets_for_unit,
     is_topic_wise_plan,
     parse_plan_json,
@@ -925,14 +925,7 @@ async def generate_plan_endpoint(
 
     exam_key = resolve_exam_key(request.exam)
 
-    # Enforce exam allocation: students may only generate plans for their allocated exams
-    if user.role.value == "student":
-        allocated = (user.metadata_ or {}).get("allocated_exams", [])
-        if not exam_allocation_matches(allocated, exam_key):
-            raise HTTPException(
-                status_code=403,
-                detail=f"You are not allocated to prepare for '{exam_key}'. Please contact your organization."
-            )
+    ensure_exam_access(user, exam_key)
 
     # 1. Prefer topic-wise (durationless) template for this exam; else week-wise by duration
     template_q = await db.execute(
@@ -1371,7 +1364,7 @@ async def get_my_plans(
         .where(UserStudyPlan.user_id == user.id)
         .order_by(UserStudyPlan.created_at.desc())
     )
-    plans = result.scalars().all()
+    plans = [p for p in result.scalars().all() if user_can_access_exam(user, p.template.exam)]
 
     out = []
     for p in plans:
@@ -1492,6 +1485,8 @@ async def start_weekly_test(
     primary_plan = parse_plan_json(tmpl.plan)
     topic_wise = is_topic_wise_plan(primary_plan)
     is_cuet = tmpl.exam.startswith("CUET_") or tmpl.exam == "CUET"
+    if not is_cuet:
+        ensure_exam_access(user, tmpl.exam)
     targets: list[dict] = []
     exam_keys: list[str] = content_subfolders_for_exam(tmpl.exam)
     cuet_enrollments = []
@@ -1510,7 +1505,15 @@ async def start_weekly_test(
                     CuetEnrollment.duration_months == cuet_dur,
                 )
             )
-            cuet_enrollments = cuet_q.scalars().all()
+            all_enrollments = cuet_q.scalars().all()
+            cuet_enrollments = [
+                e for e in all_enrollments if user_can_access_exam(user, e.template.exam)
+            ]
+            if all_enrollments and not cuet_enrollments:
+                raise HTTPException(
+                    status_code=403,
+                    detail="You no longer have access to any of your CUET subjects. Please contact your organization.",
+                )
             if cuet_enrollments:
                 exam_keys = []
                 for e in cuet_enrollments:
@@ -1697,6 +1700,7 @@ async def get_available_cuet_subjects(
             .order_by(StudyPlanTemplate.exam)
         )
         rows = result.all()
+    rows = [row for row in rows if user_can_access_exam(user, row.exam)]
 
     # Friendly display label: "CUET_CHEMISTRY" → "Chemistry"
     def _label(key: str) -> str:
@@ -1729,7 +1733,7 @@ async def get_available_cbse_subjects(
         )
         .order_by(StudyPlanTemplate.exam)
     )
-    rows = result.all()
+    rows = [row for row in result.all() if user_can_access_exam(user, row.exam)]
 
     # Prefer a stable subject order in the UI
     preferred = [
@@ -1773,6 +1777,8 @@ async def enroll_cuet(
 
     if not request.subjects:
         raise HTTPException(status_code=400, detail="Select at least one subject.")
+    for subject_key in request.subjects:
+        ensure_exam_access(user, subject_key)
 
     # Prevent re-enrollment: check if user already has any CUET enrollment for this duration
     existing_q = await db.execute(
@@ -1892,7 +1898,7 @@ async def get_my_cuet_plans(
         .where(CuetEnrollment.user_id == user.id)
         .order_by(CuetEnrollment.duration_months, CuetEnrollment.created_at)
     )
-    enrollments = result.scalars().all()
+    enrollments = [e for e in result.scalars().all() if user_can_access_exam(user, e.template.exam)]
 
     if not enrollments:
         return []
@@ -1962,9 +1968,15 @@ async def start_cuet_weekly_test(
             CuetEnrollment.duration_months == request.duration_months,
         )
     )
-    enrollments = enroll_result.scalars().all()
-    if not enrollments:
+    all_enrollments = enroll_result.scalars().all()
+    if not all_enrollments:
         raise HTTPException(status_code=404, detail="No CUET enrollment found for this duration.")
+    enrollments = [e for e in all_enrollments if user_can_access_exam(user, e.template.exam)]
+    if not enrollments:
+        raise HTTPException(
+            status_code=403,
+            detail="You no longer have access to any of your CUET subjects. Please contact your organization.",
+        )
 
     # 2. For each subject, extract unit targets from its plan
     all_targets: list[dict] = []

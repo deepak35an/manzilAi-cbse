@@ -161,11 +161,16 @@ export default function AddStudentModal({ isOpen, onClose }: AddStudentModalProp
             <Input label="Section (optional)" placeholder="e.g. A, B" value={section} onChange={(e) => setSection(e.target.value)} />
           </div>
 
+          {availableExams.length === 0 && (
+            <p className="text-xs text-amber-700 bg-amber-50 border border-amber-100 rounded-lg px-3 py-2">
+              Your organization has no tests enabled yet. Contact the platform admin to get test access.
+            </p>
+          )}
           {availableExams.length > 0 && (
             <div>
               <label className="block text-sm font-medium text-gray-700 mb-2">
-                Allocate Exams
-                <span className="ml-1 text-xs text-gray-400 font-normal">(leave empty to allow all)</span>
+                Allocate Tests
+                <span className="ml-1 text-xs text-gray-400 font-normal">(leave empty to allow all of your organization's tests)</span>
               </label>
               <div className="grid grid-cols-2 gap-2">
                 {availableExams.map((exam) => (

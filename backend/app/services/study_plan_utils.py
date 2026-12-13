@@ -61,31 +61,59 @@ def content_subfolders_for_exam(exam_key: str) -> list[str]:
     return [exam_key]
 
 
+CBSE_12_UMBRELLA_LABELS: set[str] = {"Class 12 CBSE", "CBSE Class 12", "CBSE_12", "CBSE 12"}
+
+# Umbrella exam families: a grant of the umbrella covers every subject key
+# starting with the prefix (e.g. "CUET" covers "CUET_CHEMISTRY").
+EXAM_FAMILY_PREFIXES: dict[str, str] = {
+    "CUET": "CUET_",
+    "CBSE_10": "CBSE_10_",
+    "CBSE_12": "CBSE_12_",
+}
+
+
+def canonical_exam_key(key: str) -> str:
+    """Normalise an exam label, subfolder or template key for access checks.
+
+    Umbrella labels collapse to their family ("CBSE Class 10" → "CBSE_10",
+    "CUET_PYQ" → "CUET"); other labels go through EXAM_ALIAS.
+    """
+    k = (key or "").strip()
+    if k in CBSE_10_UMBRELLA_LABELS:
+        return "CBSE_10"
+    if k in CBSE_12_UMBRELLA_LABELS:
+        return "CBSE_12"
+    if k in ("CUET", "CUET_PYQ"):
+        return "CUET"
+    return EXAM_ALIAS.get(k, k)
+
+
+def exam_matches_any(granted: list[str], exam_key: str) -> bool:
+    """True if ``exam_key`` is covered by any entry in ``granted``.
+
+    An umbrella grant covers its subjects. A subject grant also matches its
+    umbrella, so listings such as the shared ``CBSE_10`` bank stay visible to
+    a student allowed only CBSE_10_MATHEMATICS.
+    """
+    target = canonical_exam_key(exam_key)
+    for item in granted:
+        grant = canonical_exam_key(item)
+        if grant == target:
+            return True
+        grant_prefix = EXAM_FAMILY_PREFIXES.get(grant)
+        if grant_prefix and target.startswith(grant_prefix):
+            return True
+        target_prefix = EXAM_FAMILY_PREFIXES.get(target)
+        if target_prefix and grant.startswith(target_prefix):
+            return True
+    return False
+
+
 def exam_allocation_matches(allocated: list[str], exam_key: str) -> bool:
-    """True if the student may use exam_key given org allocated_exams."""
+    """True if the student may use exam_key given their allocated_exams (empty = no restriction)."""
     if not allocated:
         return True
-    allowed: set[str] = set()
-    has_cbse_umbrella = False
-    for item in allocated:
-        allowed.add(item)
-        allowed.add(resolve_exam_key(item))
-        # reverse: if allocated canonical, also allow common labels
-        for label, canonical in EXAM_ALIAS.items():
-            if canonical == item or item == canonical:
-                allowed.add(label)
-                allowed.add(canonical)
-        if item in CBSE_10_UMBRELLA_LABELS:
-            has_cbse_umbrella = True
-    # Always allow the resolved form of the requested exam
-    allowed.add(exam_key)
-    allowed.add(resolve_exam_key(exam_key))
-    if "CUET" in allowed:
-        allowed.update({"CUET_PYQ", "CUET"})
-    # Allocated "CBSE Class 10" (or similar) → any CBSE_10_* subject plan
-    if has_cbse_umbrella and exam_key.startswith("CBSE_10_"):
-        return True
-    return exam_key in allowed or resolve_exam_key(exam_key) in allowed
+    return exam_matches_any(allocated, exam_key)
 
 
 def cbse_10_subject_label(exam_key: str) -> str:

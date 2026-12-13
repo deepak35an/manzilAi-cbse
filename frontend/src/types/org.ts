@@ -8,6 +8,14 @@ export interface Organization {
   admin_email?: string
   admin_name?: string
   valid_until?: string | null
+  /** Tests the organization may use; null/undefined = all tests. */
+  allowed_exams?: string[] | null
+}
+
+export interface ExamCatalogItem {
+  key: string
+  label: string
+  group: string
 }
 
 export interface StudentRecord {

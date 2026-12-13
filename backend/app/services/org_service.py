@@ -10,6 +10,7 @@ from fastapi import HTTPException
 
 from app.models.organization import Organization, Subscription
 from app.models.user import User, UserRole
+from app.services.exam_access import org_allowed_exams
 from app.utils.logging import logger
 from app.utils.helpers import normalize_phone
 
@@ -53,6 +54,7 @@ async def list_organizations(db: AsyncSession) -> List[dict]:
             "admin_email": admin.email if admin else None,
             "admin_name": admin.name if admin else "Not Assigned",
             "valid_until": sub.valid_until if sub else None,
+            "allowed_exams": org_allowed_exams(org),
         })
     return res
 

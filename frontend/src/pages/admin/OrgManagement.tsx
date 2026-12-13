@@ -4,6 +4,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import toast from 'react-hot-toast'
 import { RefreshCw, Calendar, ArrowRight } from 'lucide-react'
 import OrgManager from '../../components/admin/OrgManager'
+import OrgExamAccessModal from '../../components/admin/OrgExamAccessModal'
 import Modal from '../../components/ui/Modal'
 import Input from '../../components/ui/Input'
 import Button from '../../components/ui/Button'
@@ -56,6 +57,8 @@ export default function OrgManagement() {
   const [editAdminEmail, setEditAdminEmail] = useState('')
   const [editIsActive, setEditIsActive] = useState<boolean>(true)
   const [editRenewMonths, setEditRenewMonths] = useState<number | null>(null)
+
+  const [testAccessOrg, setTestAccessOrg] = useState<Organization | null>(null)
 
   // ── Mutations
   const createMutation = useMutation({
@@ -160,7 +163,10 @@ export default function OrgManagement() {
         onDelete={(id) => deleteMutation.mutate(id)}
         onCreate={() => setShowCreate(true)}
         onView={(org) => navigate(`/admin/org/${org.id}`)}
+        onManageTests={setTestAccessOrg}
       />
+
+      <OrgExamAccessModal org={testAccessOrg} onClose={() => setTestAccessOrg(null)} />
 
       {/* ── Create Modal ── */}
       <Modal isOpen={showCreate} onClose={() => { setShowCreate(false); resetCreateForm() }} title="Add Organization">

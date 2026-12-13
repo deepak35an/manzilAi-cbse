@@ -18,6 +18,12 @@ export interface PyqSubtopicHierarchy {
 export const getPyqExams = () =>
   api.get<string[]>('/student/pyq-exams').then((r) => r.data)
 
+/** Returns the subset of `exams` the student's organization and allocation allow. */
+export const getAccessibleExams = (exams: string[]) =>
+  api
+    .get<string[]>('/student/accessible-exams', { params: { exams }, paramsSerializer: { indexes: null } })
+    .then((r) => r.data)
+
 export const getPyqSubtopics = (exam?: string) =>
   api.get<PyqSubtopicHierarchy[]>('/student/pyq-subtopics', { params: { exam } }).then((r) => r.data)
 

@@ -1,7 +1,7 @@
 import uuid
 from typing import List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func, or_
@@ -16,6 +16,7 @@ from app.models.notification import Notification
 from app.schemas.content import ContentRegistryResponse
 from app.utils.helpers import average_marks, result_marks
 from app.services.performance_service import get_strengths_weaknesses
+from app.services.exam_access import user_can_access_exam
 from app.services.ai import ai_status
 from app.services.ai.ai_status import clean_text as clean_ai_text
 from app.services.ai.usage import usage_scope
@@ -486,15 +487,16 @@ async def get_pyq_exams_endpoint(
     result = await db.execute(stmt)
     exams = sorted(list(set(r for r in result.scalars().all() if r)))
 
-    # Intersect with student's allocated exams if the org has set a restriction
-    if user.role.value == "student":
-        from app.services.study_plan_utils import exam_allocation_matches
+    return [e for e in exams if user_can_access_exam(user, e)]
 
-        allocated = (user.metadata_ or {}).get("allocated_exams", [])
-        if allocated:
-            exams = [e for e in exams if exam_allocation_matches(allocated, e)]
 
-    return exams
+@router.get("/accessible-exams")
+async def get_accessible_exams(
+    exams: List[str] = Query(default=[]),
+    user: User = Depends(require_role(["student"])),
+):
+    """Return the subset of ``exams`` (labels or keys) this student may use."""
+    return [e for e in exams if user_can_access_exam(user, e)]
 
 
 @router.get("/pyq-subtopics")

@@ -25,14 +25,16 @@ export default function StudentTable({ students, onDelete, availableExams }: Stu
   const [editClass, setEditClass] = useState('')
   const [editSection, setEditSection] = useState('')
   const [editExams, setEditExams] = useState<string[]>([])
+  const [examsTouched, setExamsTouched] = useState(false)
 
   const openEdit = (s: OrgStudent) => {
+    setExamsTouched(false)
     setEditTarget(s)
     setEditPhone(s.phone ?? '')
     setEditEmail(s.email ?? '')
     setEditClass(s.class_name ?? '')
     setEditSection(s.section ?? '')
-    setEditExams(s.allocated_exams ?? [])
+    setEditExams((s.allocated_exams ?? []).filter((e) => availableExams.includes(e)))
   }
 
   const closeEdit = () => setEditTarget(null)
@@ -52,6 +54,7 @@ export default function StudentTable({ students, onDelete, availableExams }: Stu
   })
 
   const toggleEditExam = (exam: string) => {
+    setExamsTouched(true)
     setEditExams((prev) =>
       prev.includes(exam) ? prev.filter((e) => e !== exam) : [...prev, exam]
     )
@@ -67,7 +70,7 @@ export default function StudentTable({ students, onDelete, availableExams }: Stu
       email: editEmail || undefined,
       class_name: editClass || undefined,
       section: editSection || undefined,
-      allocated_exams: editExams,
+      allocated_exams: examsTouched ? editExams : undefined,
     })
   }
 
@@ -180,11 +183,16 @@ export default function StudentTable({ students, onDelete, availableExams }: Stu
           </div>
 
           {/* Exam Allocation */}
+          {availableExams.length === 0 && (
+            <p className="text-xs text-amber-700 bg-amber-50 border border-amber-100 rounded-lg px-3 py-2">
+              Your organization has no tests enabled yet. Contact the platform admin to get test access.
+            </p>
+          )}
           {availableExams.length > 0 && (
             <div>
               <label className="block text-sm font-medium text-gray-700 mb-2">
-                Allocated Exams
-                <span className="ml-1 text-xs text-gray-400 font-normal">(empty = allow all)</span>
+                Allocated Tests
+                <span className="ml-1 text-xs text-gray-400 font-normal">(empty = all of your organization's tests)</span>
               </label>
               <div className="grid grid-cols-2 gap-2">
                 {availableExams.map((exam) => (
