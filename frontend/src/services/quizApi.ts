@@ -80,6 +80,7 @@ export interface SessionMeta {
   plan_type?: string | null
   tests_per_week?: number
   label?: string
+  test_time_minutes?: number
 }
 
 export const getSessionMeta = (planId: string, weekNumber: number, testNumber?: number) =>

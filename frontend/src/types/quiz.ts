@@ -13,6 +13,8 @@ export interface QuizStartResponse {
   session_id: string
   question: Question
   total_questions: number
+  time_limit_seconds?: number | null
+  started_at?: string | null
 }
 
 export interface AnswerResponse {

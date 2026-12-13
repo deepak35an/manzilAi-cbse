@@ -281,6 +281,13 @@ async def submit_answer(
         logger.warning("quiz_session_not_found", session_id=request.session_id)
         raise HTTPException(status_code=404, detail="Quiz session not found")
 
+    from app.services.quiz_engine import session_time_expired
+    if session_time_expired(state):
+        raise HTTPException(
+            status_code=409,
+            detail="Test time has expired. Please submit the test.",
+        )
+
     questions = state.get("questions", [])
     requested_id = request.question_id.strip()
     # Primary lookup: composite "source_file::question_number" ID
@@ -827,10 +834,14 @@ async def get_session_meta(
             end_idx = min(start_idx + chunk_size, total_q)
             question_count = end_idx - start_idx
 
+    from app.services.exam_access import resolve_test_time_minutes
+    exam_for_time = "CUET" if is_cuet else tmpl.exam
+    test_time_minutes = await resolve_test_time_minutes(db, user, exam_for_time)
+
     return {
         "plan_id": plan_id,
         "week_number": week_number,
-        "exam": "CUET" if is_cuet else tmpl.exam,
+        "exam": exam_for_time,
         "topics": topics,
         "weightage": weightage,
         "question_count": question_count or 0,
@@ -839,6 +850,7 @@ async def get_session_meta(
         "plan_type": TOPIC_WISE_PLAN_TYPE if topic_wise else None,
         "tests_per_week": tests_required_for_plan(plan_obj_for_tests, tmpl.duration_months),
         "label": _unit_label(primary_plan, week_number, test_number),
+        "test_time_minutes": test_time_minutes,
     }
 
 
@@ -1631,6 +1643,10 @@ async def start_weekly_test(
             "plan_type": TOPIC_WISE_PLAN_TYPE if topic_wise else None,
         }
 
+    from app.services.exam_access import resolve_test_time_minutes
+    exam_for_time = "CUET" if is_cuet else tmpl.exam
+    time_limit_seconds = (await resolve_test_time_minutes(db, user, exam_for_time)) * 60
+
     session_data = await start_session(
         user_id=str(user.id),
         content_registry_id=None,
@@ -1640,6 +1656,7 @@ async def start_weekly_test(
         db=db,
         metadata=session_metadata,
         max_questions=None,
+        time_limit_seconds=time_limit_seconds,
     )
 
     try:
@@ -1660,6 +1677,8 @@ async def start_weekly_test(
         session_id=session_data["session_id"],
         question=QuestionOut(**question).model_dump(),
         total_questions=session_data["total_questions"],
+        time_limit_seconds=session_data.get("time_limit_seconds"),
+        started_at=session_data.get("started_at"),
     )
 
 
@@ -2052,6 +2071,9 @@ async def start_cuet_weekly_test(
     primary_plan_id = str(enrollments[0].template_id)
 
     # 6. Start session
+    from app.services.exam_access import resolve_test_time_minutes
+    time_limit_seconds = (await resolve_test_time_minutes(db, user, "CUET")) * 60
+
     session_data = await start_session(
         user_id=str(user.id),
         content_registry_id=None,
@@ -2069,6 +2091,7 @@ async def start_cuet_weekly_test(
             "duration_months": request.duration_months,
         },
         max_questions=None,
+        time_limit_seconds=time_limit_seconds,
     )
 
     # Persist session metadata to QuizSession row
@@ -2090,5 +2113,7 @@ async def start_cuet_weekly_test(
         session_id=session_data["session_id"],
         question=QuestionOut(**question).model_dump(),
         total_questions=session_data["total_questions"],
+        time_limit_seconds=session_data.get("time_limit_seconds"),
+        started_at=session_data.get("started_at"),
     )
 

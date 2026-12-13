@@ -19,6 +19,8 @@ class QuizStartResponse(BaseModel):
     session_id: str
     question: dict
     total_questions: int
+    time_limit_seconds: Optional[int] = None
+    started_at: Optional[str] = None
 
 
 class StudyPlanRequest(BaseModel):

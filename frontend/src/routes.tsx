@@ -41,6 +41,7 @@ import StudentTopicBreakdown from "./pages/org/StudentTopicBreakdown";
 import OrgDetailTopicBreakdown from "./pages/org/OrgDetailTopicBreakdown";
 import QuestionBankPage from "./pages/org/QuestionBankPage";
 import AiUsagePage from "./pages/org/AiUsagePage";
+import OrgSettingsPage from "./pages/org/OrgSettingsPage";
 
 // Admin pages
 import AdminDashboard from "./pages/admin/AdminDashboard";
@@ -213,6 +214,7 @@ export const router = createBrowserRouter([
           { path: "/org/student/:studentId/topic-breakdown", element: <StudentTopicBreakdown /> },
           { path: "/org/question-banks", element: <QuestionBankPage /> },
           { path: "/org/ai-usage", element: <AiUsagePage /> },
+          { path: "/org/settings", element: <OrgSettingsPage /> },
         ],
       },
 

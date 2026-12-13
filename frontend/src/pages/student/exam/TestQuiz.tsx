@@ -36,6 +36,8 @@ export default function TestQuiz() {
       ? (meta?.topics?.[0] || `Topic ${weekNumber}`)
       : `W-${weekNumber} Test ${testNumber} of ${testsPerWeek}`)
 
+  const testTimeMinutes = meta?.test_time_minutes ?? 30
+
   const startMutation = useMutation({
     mutationFn: () =>
       startWeeklyTest({
@@ -48,7 +50,14 @@ export default function TestQuiz() {
       }),
     onSuccess: (data) => {
       navigate(STUDENT_ROUTES.testAttempt(planId!, testId!), {
-        state: { session_id: data.session_id, first_question: data.question, total: data.total_questions, test_number: testNumber },
+        state: {
+          session_id: data.session_id,
+          first_question: data.question,
+          total: data.total_questions,
+          test_number: testNumber,
+          time_limit_seconds: data.time_limit_seconds ?? testTimeMinutes * 60,
+          started_at: data.started_at ?? new Date().toISOString(),
+        },
       })
     },
   })
@@ -89,9 +98,10 @@ export default function TestQuiz() {
       </div>
 
       {/* Stats */}
-      <div className="grid grid-cols-3 gap-3">
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
         {[
           { label: 'Questions', value: meta?.question_count ?? 0, icon: <CheckSquare className="w-4 h-4" /> },
+          { label: 'Time Limit', value: `${testTimeMinutes} min`, icon: <Clock className="w-4 h-4" /> },
           { label: 'Marks Each', value: `+${meta?.marks_per_question || 1}`, icon: <BookOpen className="w-4 h-4" /> },
           { label: 'Negative', value: meta?.negative_marking ? 'Yes' : 'No', icon: <AlertTriangle className="w-4 h-4" /> },
         ].map((s) => (
@@ -114,7 +124,7 @@ export default function TestQuiz() {
             'You may either answer or skip the current question.',
             'Once you move on, you cannot return to previous questions.',
             'You cannot access future questions without first answering or skipping the current one.',
-            'The timer records total time taken — there is no countdown.',
+            `The test has a ${testTimeMinutes}-minute countdown. It submits automatically when time runs out.`,
             'You will see your results immediately after completing the test.',
           ].map((rule, i) => (
             <li key={i} className="flex items-start gap-2">

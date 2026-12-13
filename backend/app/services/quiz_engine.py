@@ -2,7 +2,7 @@
 import json
 import uuid
 from typing import Optional, List
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import redis.asyncio as aioredis
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -11,11 +11,36 @@ from app.models.quiz import QuizSession, QuizMode
 from app.services.question_service import filter_by_difficulty, sort_by_difficulty_proximity, get_difficulty_value
 from app.utils.logging import logger
 
-SESSION_TTL = 7200  # 2 hours
+SESSION_TTL = 7200  # 2 hours default; extended when a longer test limit is set
 
 THETA_CORRECT = 0.3
 THETA_PARTIAL = 0.1
 THETA_INCORRECT = -0.3
+
+
+def session_time_expired(state: dict) -> bool:
+    """True when the session has a countdown and wall-clock time is past it."""
+    started = state.get("started_at")
+    limit = state.get("time_limit_seconds")
+    if not started or not limit:
+        return False
+    try:
+        started_dt = datetime.fromisoformat(started)
+        limit_sec = int(limit)
+    except (TypeError, ValueError):
+        return False
+    return datetime.utcnow() > started_dt + timedelta(seconds=limit_sec)
+
+
+def _session_ttl(state: dict) -> int:
+    """Redis TTL long enough for the remaining exam window (plus grace)."""
+    limit = state.get("time_limit_seconds")
+    if not limit:
+        return SESSION_TTL
+    try:
+        return max(SESSION_TTL, int(limit) + 600)
+    except (TypeError, ValueError):
+        return SESSION_TTL
 
 
 async def start_session(
@@ -27,8 +52,10 @@ async def start_session(
     db: AsyncSession,
     metadata: Optional[dict] = None,
     max_questions: Optional[int] = None,
+    time_limit_seconds: Optional[int] = None,
 ) -> dict:
     session_id = str(uuid.uuid4())
+    started_at = datetime.utcnow().isoformat()
 
     session = QuizSession(
         id=uuid.UUID(session_id),
@@ -51,16 +78,29 @@ async def start_session(
         "total_questions": len(questions) if max_questions is None else min(max_questions, len(questions)),
         "questions": questions,
         "metadata": metadata,
+        "started_at": started_at,
+        "time_limit_seconds": time_limit_seconds,
     }
-    await redis.setex(f"quiz_session:{session_id}", SESSION_TTL, json.dumps(state))
+    ttl = SESSION_TTL
+    if time_limit_seconds:
+        # Keep Redis state alive for the full exam plus a short grace window.
+        ttl = max(SESSION_TTL, int(time_limit_seconds) + 600)
+    await redis.setex(f"quiz_session:{session_id}", ttl, json.dumps(state))
 
     first_question = select_next_question(questions, 0.0, [])
-    logger.info("quiz_session_started", session_id=session_id, total_q=len(questions))
+    logger.info(
+        "quiz_session_started",
+        session_id=session_id,
+        total_q=len(questions),
+        time_limit_seconds=time_limit_seconds,
+    )
 
     return {
         "session_id": session_id,
         "question": _sanitize_question(first_question) if first_question else None,
         "total_questions": state["total_questions"],
+        "started_at": started_at,
+        "time_limit_seconds": time_limit_seconds,
     }
 
 
@@ -95,7 +135,7 @@ async def process_answer(
             state["questions"], theta, state["answered_ids"]
         )
 
-    await redis.setex(f"quiz_session:{session_id}", SESSION_TTL, json.dumps(state))
+    await redis.setex(f"quiz_session:{session_id}", _session_ttl(state), json.dumps(state))
 
     return {
         "theta": theta,

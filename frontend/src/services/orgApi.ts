@@ -324,4 +324,26 @@ export interface OrgTopicBreakdownData {
 export const getOrgTopicBreakdown = (exam?: string) =>
   api.get<OrgTopicBreakdownData>('/org/topic-breakdown', { params: exam ? { exam } : {} }).then((r) => r.data)
 
+export interface ExamTestTimeSetting {
+  exam: string
+  label: string
+  test_time_minutes: number
+  is_custom: boolean
+}
+
+export interface OrgSettings {
+  default_test_time_minutes: number
+  test_time_minutes: number
+  exams: ExamTestTimeSetting[]
+}
+
+export const getOrgSettings = () =>
+  api.get<OrgSettings>('/org/settings').then((r) => r.data)
+
+export const updateOrgSettings = (data: {
+  default_test_time_minutes?: number
+  exam_times?: Record<string, number>
+  test_time_minutes?: number
+}) => api.patch<OrgSettings>('/org/settings', data).then((r) => r.data)
+
 

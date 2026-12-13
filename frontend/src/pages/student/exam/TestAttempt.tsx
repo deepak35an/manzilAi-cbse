@@ -13,7 +13,14 @@ export default function TestAttempt() {
   const { id: planId, testId } = useParams<{ id: string; testId: string }>()
   const navigate = useNavigate()
   const location = useLocation()
-  const routeState = location.state as { session_id: string; first_question: Question; total: number; test_number?: number } | null
+  const routeState = location.state as {
+    session_id: string
+    first_question: Question
+    total: number
+    test_number?: number
+    time_limit_seconds?: number
+    started_at?: string
+  } | null
 
   const weekNumber = parseInt(testId || '1', 10)
   const queryClient = useQueryClient()
@@ -24,7 +31,16 @@ export default function TestAttempt() {
   const STORAGE_KEY = `quiz_session_${planId}_${testId}_${testNumberFromRoute}`
   const LEGACY_STORAGE_KEY = `quiz_session_${planId}_${testId}`
 
-  type SavedSession = { sessionId: string; question: Question | null; total: number; answered: number; startTime: number; statuses: string[]; testNumber?: number }
+  type SavedSession = {
+    sessionId: string
+    question: Question | null
+    total: number
+    answered: number
+    startTime: number
+    statuses: string[]
+    testNumber?: number
+    timeLimitSeconds?: number
+  }
 
   const restoreSession = (): SavedSession | null => {
     try {
@@ -32,6 +48,12 @@ export default function TestAttempt() {
       if (raw) return JSON.parse(raw)
     } catch { /* ignore */ }
     return null
+  }
+
+  const parseStartedAtMs = (value?: string | null) => {
+    if (!value) return Date.now()
+    const ms = Date.parse(value.endsWith('Z') || /[+-]\d{2}:?\d{2}$/.test(value) ? value : `${value}Z`)
+    return Number.isFinite(ms) ? ms : Date.now()
   }
 
   const saved = restoreSession()
@@ -44,9 +66,10 @@ export default function TestAttempt() {
         question: routeState.first_question,
         total: routeState.total,
         answered: 0,
-        startTime: Date.now(),
+        startTime: parseStartedAtMs(routeState.started_at),
         statuses: Array(routeState.total).fill('none'),
         testNumber: routeState.test_number || 1,
+        timeLimitSeconds: routeState.time_limit_seconds ?? 30 * 60,
       }
     }
     return saved || null
@@ -59,12 +82,17 @@ export default function TestAttempt() {
   const [selectedAnswer, setSelectedAnswer] = useState<string | string[] | null>(null)
   const [natInput, setNatInput] = useState('')
   const [startTime] = useState(() => initial?.startTime || Date.now())
+  const [timeLimitSeconds] = useState(() => initial?.timeLimitSeconds ?? 30 * 60)
   const [testNumber] = useState(() => initial?.testNumber || 1)
   const [questionStart, setQuestionStart] = useState(() => Date.now())
-  const [elapsedSeconds, setElapsedSeconds] = useState(0)
+  const [remainingSeconds, setRemainingSeconds] = useState(() =>
+    Math.max(0, timeLimitSeconds - Math.floor((Date.now() - (initial?.startTime || Date.now())) / 1000)),
+  )
   const [isCompleting, setIsCompleting] = useState(false)
   const [showSubmitConfirm, setShowSubmitConfirm] = useState(false)
   const [submitError, setSubmitError] = useState<string | null>(null)
+  const autoSubmitTriggered = useRef(false)
+  const completingRef = useRef(false)
 
   type QuestionStatus = 'correct' | 'wrong' | 'skipped' | 'none'
   const [statuses, setStatuses] = useState<QuestionStatus[]>((initial?.statuses as QuestionStatus[]) || Array(total).fill('none'))
@@ -75,9 +103,9 @@ export default function TestAttempt() {
   // Persist session to sessionStorage on every meaningful state change
   useEffect(() => {
     if (!sessionId) return
-    const data = { sessionId, question, total, answered, startTime, statuses, testNumber }
+    const data = { sessionId, question, total, answered, startTime, statuses, testNumber, timeLimitSeconds }
     try { sessionStorage.setItem(STORAGE_KEY, JSON.stringify(data)) } catch { /* ignore */ }
-  }, [sessionId, question, total, answered, startTime, statuses, STORAGE_KEY, testNumber])
+  }, [sessionId, question, total, answered, startTime, statuses, STORAGE_KEY, testNumber, timeLimitSeconds])
 
   const handlePaletteClick = (idx: number) => {
     if (idx === answered) return
@@ -88,13 +116,9 @@ export default function TestAttempt() {
     warningTimer.current = setTimeout(() => setShowWarning(false), 3000)
   }
 
-  // Timer
-  useEffect(() => {
-    const interval = setInterval(() => setElapsedSeconds(Math.floor((Date.now() - startTime) / 1000)), 1000)
-    return () => clearInterval(interval)
-  }, [startTime])
-
   const doComplete = useCallback(async () => {
+    if (completingRef.current) return
+    completingRef.current = true
     setIsCompleting(true)
     try { sessionStorage.removeItem(STORAGE_KEY) } catch { /* ignore */ }
     // Invalidate before navigation so cached data is cleared immediately
@@ -115,6 +139,21 @@ export default function TestAttempt() {
       navigate(STUDENT_ROUTES.examDashboard(planId!))
     }
   }, [sessionId, planId, testId, navigate, STORAGE_KEY, queryClient])
+
+  // Countdown timer — auto-submit when time runs out
+  useEffect(() => {
+    const tick = () => {
+      const remaining = Math.max(0, timeLimitSeconds - Math.floor((Date.now() - startTime) / 1000))
+      setRemainingSeconds(remaining)
+      if (remaining <= 0 && !autoSubmitTriggered.current) {
+        autoSubmitTriggered.current = true
+        doComplete()
+      }
+    }
+    tick()
+    const interval = setInterval(tick, 1000)
+    return () => clearInterval(interval)
+  }, [startTime, timeLimitSeconds, doComplete])
 
   const answerMutation = useMutation({
     mutationFn: (payload: { answer: string; thenComplete?: boolean }) =>
@@ -157,8 +196,18 @@ export default function TestAttempt() {
         setQuestionStart(Date.now())
       }
     },
-    onError: () => {
-      setSubmitError('Failed to save your answer. Please check your connection and try again.')
+    onError: (err: unknown) => {
+      const detail = (err as { response?: { data?: { detail?: string }; status?: number } })?.response?.data?.detail
+      const status = (err as { response?: { status?: number } })?.response?.status
+      if (status === 409) {
+        setSubmitError(detail || 'Test time has expired.')
+        if (!autoSubmitTriggered.current) {
+          autoSubmitTriggered.current = true
+          doComplete()
+        }
+        return
+      }
+      setSubmitError(detail || 'Failed to save your answer. Please check your connection and try again.')
     },
   })
 
@@ -255,9 +304,18 @@ export default function TestAttempt() {
           <h2 className="text-sm font-medium text-gray-600">W-{weekNumber} Test {testNumber}</h2>
         </div>
         <div className="flex items-center gap-4">
-          <div className="flex items-center gap-2 bg-red-100 text-red-600 px-4 py-1.5 rounded-md font-bold text-sm border border-red-200 shadow-sm">
+          <div
+            className={cn(
+              'flex items-center gap-2 px-4 py-1.5 rounded-md font-bold text-sm border shadow-sm',
+              remainingSeconds <= 60
+                ? 'bg-red-100 text-red-600 border-red-200'
+                : remainingSeconds <= 300
+                  ? 'bg-amber-100 text-amber-700 border-amber-200'
+                  : 'bg-red-100 text-red-600 border-red-200',
+            )}
+          >
             <Clock className="w-4 h-4" />
-            <span className="font-mono tracking-wider">{formatTime(elapsedSeconds)}</span>
+            <span className="font-mono tracking-wider">{formatTime(remainingSeconds)}</span>
           </div>
           <button
             onClick={handleSubmitTest}

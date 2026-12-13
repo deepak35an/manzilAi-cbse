@@ -1346,6 +1346,90 @@ async def get_available_exams(
     return [item["key"] for item in await org_exam_catalog(db, user.organization)]
 
 
+class ExamTestTimeSetting(BaseModel):
+    exam: str
+    label: str
+    test_time_minutes: int
+    is_custom: bool = False
+
+
+class OrgSettingsResponse(BaseModel):
+    default_test_time_minutes: int
+    exams: List[ExamTestTimeSetting] = []
+    # Backward-compatible alias of the default
+    test_time_minutes: int
+
+
+class UpdateOrgSettingsRequest(BaseModel):
+    default_test_time_minutes: Optional[int] = None
+    exam_times: Optional[dict[str, int]] = None  # exam_key -> minutes
+    # Legacy single-field update still accepted as the default
+    test_time_minutes: Optional[int] = None
+
+
+@router.get("/settings", response_model=OrgSettingsResponse)
+async def get_org_settings(
+    user: User = Depends(require_role(["org_admin"])),
+    db: AsyncSession = Depends(get_db),
+):
+    """Return default + per-exam test time limits for this organization."""
+    from app.services.exam_access import org_default_test_time_minutes, org_settings_exam_rows
+
+    if not user.organization:
+        raise HTTPException(status_code=400, detail="Organization not found for this account")
+
+    default = org_default_test_time_minutes(user.organization)
+    rows = await org_settings_exam_rows(db, user.organization)
+    return OrgSettingsResponse(
+        default_test_time_minutes=default,
+        test_time_minutes=default,
+        exams=[ExamTestTimeSetting(**row) for row in rows],
+    )
+
+
+@router.patch("/settings", response_model=OrgSettingsResponse)
+async def update_org_settings(
+    request: UpdateOrgSettingsRequest,
+    user: User = Depends(require_role(["org_admin"])),
+    db: AsyncSession = Depends(get_db),
+):
+    """Org admin can set a default time and/or a different time per exam/test."""
+    from app.services.exam_access import (
+        org_default_test_time_minutes,
+        org_settings_exam_rows,
+        set_org_test_times,
+    )
+
+    if not user.org_id or not user.organization:
+        raise HTTPException(status_code=400, detail="Organization not found for this account")
+
+    default_in = request.default_test_time_minutes
+    if default_in is None and request.test_time_minutes is not None:
+        default_in = request.test_time_minutes
+
+    if default_in is None and request.exam_times is None:
+        raise HTTPException(status_code=400, detail="No settings to update")
+
+    await set_org_test_times(
+        db,
+        user.org_id,
+        default_minutes=default_in,
+        exam_times=request.exam_times,
+    )
+    await db.commit()
+
+    from app.models.organization import Organization
+    org_q = await db.execute(select(Organization).where(Organization.id == user.org_id))
+    org = org_q.scalar_one()
+    default = org_default_test_time_minutes(org)
+    rows = await org_settings_exam_rows(db, org)
+    return OrgSettingsResponse(
+        default_test_time_minutes=default,
+        test_time_minutes=default,
+        exams=[ExamTestTimeSetting(**row) for row in rows],
+    )
+
+
 @router.post("/request-question-bank", response_model=RequestQuestionBankResponse)
 async def request_question_bank(
     request: RequestQuestionBankRequest,

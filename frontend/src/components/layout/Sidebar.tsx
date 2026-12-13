@@ -16,6 +16,7 @@ const orgLinks = [
   { to: '/org/students', icon: Users, label: 'Students' },
   { to: '/org/question-banks', icon: BookOpen, label: 'Question Banks' },
   { to: '/org/ai-usage', icon: Sparkles, label: 'AI Usage' },
+  { to: '/org/settings', icon: Settings, label: 'Settings' },
 ]
 
 const adminLinks = [

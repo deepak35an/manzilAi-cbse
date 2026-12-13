@@ -31,6 +31,11 @@ from app.services.study_plan_utils import (
 from app.utils.logging import logger
 
 ORG_ALLOWED_EXAMS_KEY = "allowed_exams"
+ORG_TEST_TIME_KEY = "test_time_minutes"  # default minutes (legacy scalar)
+ORG_TEST_TIME_BY_EXAM_KEY = "test_time_by_exam"  # {exam_key: minutes}
+DEFAULT_TEST_TIME_MINUTES = 30
+MIN_TEST_TIME_MINUTES = 1
+MAX_TEST_TIME_MINUTES = 180
 
 # Shown for allocation even before question banks or plans are uploaded.
 PLATFORM_EXAMS: list[str] = [
@@ -192,3 +197,137 @@ def validate_student_allocation(org: Optional[Organization], allocated: list[str
             status_code=400,
             detail=f"Your organization does not have access to: {', '.join(denied)}",
         )
+
+
+def _clamp_test_minutes(raw) -> Optional[int]:
+    try:
+        minutes = int(raw)
+    except (TypeError, ValueError):
+        return None
+    if minutes < MIN_TEST_TIME_MINUTES:
+        return None
+    return min(minutes, MAX_TEST_TIME_MINUTES)
+
+
+def org_default_test_time_minutes(org: Optional[Organization]) -> int:
+    """Organization-wide default countdown (used when an exam has no override)."""
+    if not org:
+        return DEFAULT_TEST_TIME_MINUTES
+    minutes = _clamp_test_minutes((org.config or {}).get(ORG_TEST_TIME_KEY))
+    return minutes if minutes is not None else DEFAULT_TEST_TIME_MINUTES
+
+
+def org_test_time_by_exam_map(org: Optional[Organization]) -> dict[str, int]:
+    """Return cleaned per-exam minute overrides from org config."""
+    if not org:
+        return {}
+    raw = (org.config or {}).get(ORG_TEST_TIME_BY_EXAM_KEY) or {}
+    if not isinstance(raw, dict):
+        return {}
+    out: dict[str, int] = {}
+    for key, value in raw.items():
+        if not key or not isinstance(key, str):
+            continue
+        minutes = _clamp_test_minutes(value)
+        if minutes is not None:
+            out[canonical_exam_key(key.strip())] = minutes
+    return out
+
+
+def org_test_time_minutes(org: Optional[Organization], exam: Optional[str] = None) -> int:
+    """Countdown minutes for an exam; falls back to org default then 30."""
+    default = org_default_test_time_minutes(org)
+    if not exam:
+        return default
+    by_exam = org_test_time_by_exam_map(org)
+    key = canonical_exam_key(exam)
+    if key in by_exam:
+        return by_exam[key]
+    # CUET subject keys share the CUET umbrella override when present
+    if key.startswith("CUET_") and "CUET" in by_exam:
+        return by_exam["CUET"]
+    if key.startswith("CBSE_10_") and "CBSE_10" in by_exam:
+        return by_exam["CBSE_10"]
+    if key.startswith("CBSE_12_") and "CBSE_12" in by_exam:
+        return by_exam["CBSE_12"]
+    return default
+
+
+async def resolve_test_time_minutes(
+    db: AsyncSession, user: User, exam: Optional[str] = None
+) -> int:
+    """Resolve the student's org test duration for a specific exam."""
+    if not user.org_id:
+        return DEFAULT_TEST_TIME_MINUTES
+    result = await db.execute(select(Organization).where(Organization.id == user.org_id))
+    org = result.scalar_one_or_none()
+    return org_test_time_minutes(org, exam)
+
+
+def _validate_minutes(minutes: int) -> int:
+    if minutes < MIN_TEST_TIME_MINUTES or minutes > MAX_TEST_TIME_MINUTES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Test time must be between {MIN_TEST_TIME_MINUTES} and {MAX_TEST_TIME_MINUTES} minutes.",
+        )
+    return minutes
+
+
+async def set_org_test_times(
+    db: AsyncSession,
+    org_id: uuid.UUID,
+    default_minutes: Optional[int] = None,
+    exam_times: Optional[dict[str, int]] = None,
+) -> tuple[int, dict[str, int]]:
+    """Org admin: set default and/or per-exam test durations."""
+    result = await db.execute(select(Organization).where(Organization.id == org_id))
+    org = result.scalar_one_or_none()
+    if not org:
+        raise HTTPException(status_code=404, detail="Organization not found")
+
+    config = dict(org.config or {})
+
+    if default_minutes is not None:
+        config[ORG_TEST_TIME_KEY] = _validate_minutes(default_minutes)
+
+    if exam_times is not None:
+        cleaned: dict[str, int] = {}
+        for key, value in exam_times.items():
+            if not key or not str(key).strip():
+                continue
+            cleaned[canonical_exam_key(str(key).strip())] = _validate_minutes(int(value))
+        config[ORG_TEST_TIME_BY_EXAM_KEY] = cleaned
+
+    org.config = config
+    flag_modified(org, "config")
+    await db.flush()
+    default = org_default_test_time_minutes(org)
+    by_exam = org_test_time_by_exam_map(org)
+    logger.info(
+        "org_test_time_updated",
+        org_id=str(org_id),
+        default_test_time_minutes=default,
+        exam_times=by_exam,
+    )
+    return default, by_exam
+
+
+async def org_settings_exam_rows(db: AsyncSession, org: Organization) -> list[dict]:
+    """Exams this org can configure, each with its effective test time."""
+    catalog = await org_exam_catalog(db, org)
+    by_exam = org_test_time_by_exam_map(org)
+    default = org_default_test_time_minutes(org)
+    rows: list[dict] = []
+    seen: set[str] = set()
+    for item in catalog:
+        key = canonical_exam_key(item["key"])
+        if key in seen:
+            continue
+        seen.add(key)
+        rows.append({
+            "exam": key,
+            "label": item.get("label") or key.replace("_", " "),
+            "test_time_minutes": by_exam.get(key, default),
+            "is_custom": key in by_exam,
+        })
+    return rows
