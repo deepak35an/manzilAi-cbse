@@ -37,6 +37,7 @@ Thumbs.db
 
 # Data Staging
 backend/data/.staging/
+backend/scripts/data/bengali_class_x_credentials.csv
 
 # Temporary files
 *.zip
