@@ -21,6 +21,8 @@ from app.schemas.org import (
     OrgResponse,
     AssignAdminRequest,
     OrgExamAccessRequest,
+    PlatformAiSettingsRequest,
+    AiLimitsRequest,
 )
 from app.services.exam_access import exam_catalog, org_allowed_exams, set_org_allowed_exams
 from app.services.content_service import (
@@ -357,6 +359,46 @@ async def admin_org_ai_usage(
     """LLM token usage of a single organization: totals, features, series and top users."""
     from app.services.ai.usage_report import organization_usage
     return await organization_usage(db, org_id, days)
+
+
+@router.get("/ai-settings")
+async def get_platform_ai_settings(
+    user: User = Depends(require_role(["super_admin"])),
+    db: AsyncSession = Depends(get_db),
+):
+    """Platform-wide AI switch."""
+    from app.services.ai.limits import platform_ai_enabled
+    return {"ai_enabled": await platform_ai_enabled(db)}
+
+
+@router.put("/ai-settings")
+async def update_platform_ai_settings(
+    request: PlatformAiSettingsRequest,
+    user: User = Depends(require_role(["super_admin"])),
+    db: AsyncSession = Depends(get_db),
+):
+    """Turn AI on or off for every organization and student."""
+    from app.services.ai.limits import set_platform_ai_enabled
+    return {"ai_enabled": await set_platform_ai_enabled(db, request.ai_enabled)}
+
+
+@router.put("/organizations/{org_id}/ai-limits")
+async def update_org_ai_limits(
+    org_id: str,
+    request: AiLimitsRequest,
+    user: User = Depends(require_role(["super_admin"])),
+    db: AsyncSession = Depends(get_db),
+):
+    """Turn AI on or off for an organization and set its monthly token cap (null = unlimited)."""
+    from app.services.ai.limits import month_usage_by_org, org_ai_settings, set_org_ai_limits
+    org = await set_org_ai_limits(db, org_id, request.ai_enabled, request.monthly_token_limit)
+    settings = org_ai_settings(org)
+    return {
+        "org_id": str(org.id),
+        "ai_enabled": settings["ai_enabled"],
+        "monthly_token_limit": settings["monthly_token_limit"],
+        "month_used_tokens": (await month_usage_by_org(db, [org.id])).get(org.id, 0),
+    }
 
 
 @router.get("/platform-stats")

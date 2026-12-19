@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react'
-import { useQuery } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import toast from 'react-hot-toast'
 import {
   Bar,
   BarChart,
@@ -12,13 +13,21 @@ import {
   XAxis,
   YAxis,
 } from 'recharts'
-import { ArrowDown, ArrowUp, ArrowUpDown, Sparkles } from 'lucide-react'
+import { ArrowDown, ArrowUp, ArrowUpDown, Pencil, Sparkles } from 'lucide-react'
 import Card from '../../components/ui/Card'
 import Input from '../../components/ui/Input'
 import Spinner from '../../components/ui/Spinner'
+import Toggle from '../../components/ui/Toggle'
+import MonthlyUsageMeter from '../../components/ui/MonthlyUsageMeter'
+import AiLimitModal, { type AiLimitValues } from '../../components/ui/AiLimitModal'
 import AiUsageTimeChart, { INPUT_COLOR, OUTPUT_COLOR } from '../../components/admin/AiUsageTimeChart'
 import OrgAiUsageDetail from '../../components/admin/OrgAiUsageDetail'
-import { getAdminAiUsage, type AdminAiUsageOrg } from '../../services/adminApi'
+import {
+  getAdminAiUsage,
+  setOrgAiLimits,
+  setPlatformAiEnabled,
+  type AdminAiUsageOrg,
+} from '../../services/adminApi'
 import {
   featureLabel,
   formatCost,
@@ -37,6 +46,7 @@ type SortKey =
   | 'calls'
   | 'cost'
   | 'last_used'
+  | 'month_used_tokens'
 
 const FEATURE_COLORS = ['#6366f1', '#f59e0b', '#10b981', '#ec4899', '#0ea5e9', '#8b5cf6', '#94a3b8']
 
@@ -59,10 +69,31 @@ export default function AdminAiUsage() {
   const [sortKey, setSortKey] = useState<SortKey>('total_tokens')
   const [sortDesc, setSortDesc] = useState(true)
   const [selectedOrg, setSelectedOrg] = useState<string | null>(null)
+  const [editingOrg, setEditingOrg] = useState<AdminAiUsageOrg | null>(null)
+  const queryClient = useQueryClient()
 
   const { data, isLoading, isError } = useQuery({
     queryKey: ['admin-ai-usage', days],
     queryFn: () => getAdminAiUsage(days),
+  })
+
+  const platformMutation = useMutation({
+    mutationFn: setPlatformAiEnabled,
+    onSuccess: (res) => {
+      queryClient.invalidateQueries({ queryKey: ['admin-ai-usage'] })
+      toast.success(res.ai_enabled ? 'AI enabled for the platform' : 'AI disabled for the platform')
+    },
+    onError: (err: any) => toast.error(err.response?.data?.detail || 'Failed to update AI setting'),
+  })
+
+  const orgLimitMutation = useMutation({
+    mutationFn: ({ orgId, values }: { orgId: string; values: AiLimitValues }) => setOrgAiLimits(orgId, values),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['admin-ai-usage'] })
+      toast.success('AI limits updated')
+      setEditingOrg(null)
+    },
+    onError: (err: any) => toast.error(err.response?.data?.detail || 'Failed to update AI limits'),
   })
 
   const costEnabled = !!data?.pricing.configured
@@ -163,6 +194,35 @@ export default function AdminAiUsage() {
         <Card className="p-10 text-center text-gray-400">Couldn&apos;t load AI usage. Please try again.</Card>
       ) : (
         <>
+          {/* Platform-wide AI switch */}
+          <Card
+            className={cn(
+              'p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3',
+              !data.ai_enabled && 'border-red-200 bg-red-50/50',
+            )}
+          >
+            <div>
+              <p className="text-sm font-bold text-gray-900">AI for the whole platform</p>
+              <p className="text-xs text-gray-500">
+                {data.ai_enabled
+                  ? 'On. Organization and student switches and monthly limits still apply.'
+                  : 'Off. Every AI request from every organization is refused.'}
+                {' '}Monthly limits reset on {formatDate(`${data.limit_resets_on}T00:00:00`)}.
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <span className={cn('text-sm font-semibold', data.ai_enabled ? 'text-emerald-600' : 'text-red-600')}>
+                {data.ai_enabled ? 'Enabled' : 'Disabled'}
+              </span>
+              <Toggle
+                checked={data.ai_enabled}
+                disabled={platformMutation.isPending}
+                onChange={(v) => platformMutation.mutate(v)}
+                label="AI for the whole platform"
+              />
+            </div>
+          </Card>
+
           {/* Summary cards */}
           <div className={cn('grid grid-cols-2 gap-3', costEnabled ? 'lg:grid-cols-5' : 'lg:grid-cols-4')}>
             {cards.map((c) => (
@@ -286,6 +346,20 @@ export default function AdminAiUsage() {
             </Card>
           </div>
 
+          <AiLimitModal
+            isOpen={!!editingOrg}
+            onClose={() => setEditingOrg(null)}
+            title={`AI limits — ${editingOrg?.name ?? ''}`}
+            description="Applies to everyone in this organization. The organization admin can set lower limits for individual students."
+            initial={{
+              ai_enabled: editingOrg?.ai_enabled ?? true,
+              monthly_token_limit: editingOrg?.monthly_token_limit ?? null,
+            }}
+            monthUsed={editingOrg?.month_used_tokens}
+            saving={orgLimitMutation.isPending}
+            onSave={(values) => editingOrg && orgLimitMutation.mutate({ orgId: editingOrg.org_id, values })}
+          />
+
           {/* Org detail drill-down */}
           {selectedOrg && (
             <OrgAiUsageDetail orgId={selectedOrg} days={days} onClose={() => setSelectedOrg(null)} />
@@ -326,6 +400,8 @@ export default function AdminAiUsage() {
                       <SortHeader k="calls" label="Requests" />
                       {costEnabled && <SortHeader k="cost" label="Est. cost" />}
                       <SortHeader k="last_used" label="Last used" />
+                      <SortHeader k="month_used_tokens" label="This month / limit" align="left" />
+                      <th className="px-4 py-3 text-left text-xs uppercase tracking-wide font-semibold text-gray-500">AI</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-gray-50">
@@ -354,6 +430,32 @@ export default function AdminAiUsage() {
                         <td className="px-4 py-3 text-right text-gray-500 whitespace-nowrap">
                           {o.last_used ? formatDate(`${o.last_used}Z`) : '—'}
                         </td>
+                        <td className="px-4 py-3">
+                          <MonthlyUsageMeter used={o.month_used_tokens} limit={o.monthly_token_limit} />
+                        </td>
+                        <td className="px-4 py-3" onClick={(e) => e.stopPropagation()}>
+                          <div className="flex items-center gap-2">
+                            <Toggle
+                              checked={o.ai_enabled}
+                              disabled={orgLimitMutation.isPending}
+                              onChange={(v) =>
+                                orgLimitMutation.mutate({
+                                  orgId: o.org_id,
+                                  values: { ai_enabled: v, monthly_token_limit: o.monthly_token_limit },
+                                })
+                              }
+                              label={`AI for ${o.name}`}
+                            />
+                            <button
+                              type="button"
+                              onClick={() => setEditingOrg(o)}
+                              className="p-1 rounded-md text-gray-400 hover:text-primary-700 hover:bg-gray-100"
+                              title="Edit AI limit"
+                            >
+                              <Pencil className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </td>
                       </tr>
                     ))}
                   </tbody>
@@ -373,6 +475,8 @@ export default function AdminAiUsage() {
                         {costEnabled && (
                           <td className="px-4 py-3 text-right tabular-nums text-gray-900">{formatCost(data.unattributed.cost)}</td>
                         )}
+                        <td className="px-4 py-3" />
+                        <td className="px-4 py-3" />
                         <td className="px-4 py-3" />
                       </tr>
                     </tfoot>

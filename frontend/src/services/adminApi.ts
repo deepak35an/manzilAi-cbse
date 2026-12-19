@@ -118,6 +118,11 @@ export interface AdminAiUsageOrg extends AdminAiUsageTotals {
   students: number
   share_pct: number
   last_used: string | null
+  ai_enabled: boolean
+  /** null = unlimited */
+  monthly_token_limit: number | null
+  /** Tokens used since the 1st of the current month (UTC). */
+  month_used_tokens: number
 }
 
 export interface AdminAiUsage {
@@ -125,6 +130,10 @@ export interface AdminAiUsage {
   period_days: number | null
   granularity: 'day' | 'month'
   pricing: AdminAiUsagePricing
+  /** Platform-wide AI switch. */
+  ai_enabled: boolean
+  /** YYYY-MM-DD (UTC) when monthly limits reset. */
+  limit_resets_on: string
   totals: AdminAiUsageTotals
   by_feature: (AdminAiUsageTotals & { feature: string })[]
   by_model: (AdminAiUsageTotals & { model: string })[]
@@ -161,3 +170,9 @@ export interface AdminOrgAiUsage {
 
 export const getAdminOrgAiUsage = (orgId: string, days = 30) =>
   api.get<AdminOrgAiUsage>(`/admin/ai-usage/organizations/${orgId}`, { params: { days } }).then((r) => r.data)
+
+export const setPlatformAiEnabled = (ai_enabled: boolean) =>
+  api.put<{ ai_enabled: boolean }>('/admin/ai-settings', { ai_enabled }).then((r) => r.data)
+
+export const setOrgAiLimits = (orgId: string, body: { ai_enabled: boolean; monthly_token_limit: number | null }) =>
+  api.put(`/admin/organizations/${orgId}/ai-limits`, body).then((r) => r.data)

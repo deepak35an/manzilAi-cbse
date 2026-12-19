@@ -263,6 +263,13 @@ export interface OrgAiUsageStudent extends AiUsageTotals {
   class_name: string | null
   section: string | null
   last_used: string | null
+  ai_enabled: boolean
+  /** The student's own cap; null = uses the organization default. */
+  monthly_token_limit: number | null
+  /** Cap actually applied (own cap or org default); null = unlimited. */
+  effective_limit: number | null
+  /** Tokens used since the 1st of the current month (UTC). */
+  month_used_tokens: number
 }
 
 export interface OrgAiUsage {
@@ -297,6 +304,29 @@ export interface OrgStudentAiUsage {
 
 export const getOrgStudentAiUsage = (studentId: string, days = 30) =>
   api.get<OrgStudentAiUsage>(`/org/students/${studentId}/ai-usage`, { params: { days } }).then((r) => r.data)
+
+export interface OrgAiLimits {
+  platform_ai_enabled: boolean
+  /** Set by the super admin. */
+  ai_enabled: boolean
+  /** Organization's monthly cap set by the super admin; null = unlimited. */
+  monthly_token_limit: number | null
+  /** Cap for students without their own cap; null = unlimited. */
+  default_student_limit: number | null
+  month_used_tokens: number
+  /** YYYY-MM-DD (UTC) when monthly limits reset. */
+  limit_resets_on: string
+}
+
+export const getOrgAiLimits = () => api.get<OrgAiLimits>('/org/ai-limits').then((r) => r.data)
+
+export const setOrgDefaultStudentAiLimit = (default_student_limit: number | null) =>
+  api.put<OrgAiLimits>('/org/ai-limits', { default_student_limit }).then((r) => r.data)
+
+export const setStudentAiLimits = (
+  studentId: string,
+  body: { ai_enabled: boolean; monthly_token_limit: number | null },
+) => api.put(`/org/students/${studentId}/ai-limits`, body).then((r) => r.data)
 
 export interface OrgTopicItem {
   topic: string

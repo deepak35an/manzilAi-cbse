@@ -53,6 +53,20 @@ class OrgExamAccessRequest(BaseModel):
     allowed_exams: Optional[List[str]] = None  # None = all tests allowed, [] = none
 
 
+class PlatformAiSettingsRequest(BaseModel):
+    ai_enabled: bool
+
+
+class AiLimitsRequest(BaseModel):
+    """AI switch and monthly token cap for an organization or a student."""
+    ai_enabled: bool = True
+    monthly_token_limit: Optional[int] = None  # None = unlimited
+
+
+class OrgStudentAiDefaultsRequest(BaseModel):
+    default_student_limit: Optional[int] = None  # None = unlimited
+
+
 class RequestQuestionBankRequest(BaseModel):
     root_folder: str
     subfolder: str

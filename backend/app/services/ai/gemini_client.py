@@ -6,7 +6,9 @@ grading, summaries, performance reports) goes through ``generate_text`` so that:
 * the API key is read ONLY from settings (i.e. the ``.env`` file / environment),
 * the key is sent in the ``x-goog-api-key`` header, never in the URL, so it can
   never leak through logged HTTP errors,
-* transient failures (429 / 5xx / timeouts) are retried with backoff.
+* transient failures (429 / 5xx / timeouts) are retried with backoff,
+* the platform / organization / student AI switches and monthly limits are
+  enforced (``limits.check_ai_access`` raises ``AiAccessDenied``).
 """
 import asyncio
 import json
@@ -15,7 +17,8 @@ from typing import List, Optional
 
 import httpx
 from app.config import settings
-from app.services.ai.usage import record_usage
+from app.services.ai.limits import AiAccessDenied, check_ai_access
+from app.services.ai.usage import current_scope, record_usage
 from app.utils.logging import logger
 
 GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/models"
@@ -75,8 +78,13 @@ async def generate_text(
 ) -> str:
     """Send ``prompt`` to Gemini and return the response text.
 
-    Raises ``GeminiError`` if the key is missing or the call ultimately fails.
+    Raises ``AiAccessDenied`` if AI is switched off or a monthly limit is used up
+    for the current ``usage_scope``, and ``GeminiError`` if the key is missing or
+    the call ultimately fails.
     """
+    scope = current_scope()
+    await check_ai_access(scope.user_id if scope else None, scope.org_id if scope else None)
+
     api_key = (settings.GEMINI_API_KEY or "").strip()
     if not api_key:
         raise GeminiError(
@@ -189,6 +197,8 @@ Return ONLY the JSON array, no other text."""
     try:
         raw = await generate_text(prompt, temperature=0.3, max_output_tokens=8192, timeout=60)
         return json.loads(_strip_code_fence(raw))
+    except AiAccessDenied:
+        raise
     except Exception as e:
         logger.error("gemini_extraction_failed", error=str(e))
         return []
@@ -228,6 +238,8 @@ Return ONLY the JSON array."""
     try:
         raw = await generate_text(prompt, temperature=0.4, max_output_tokens=8192, timeout=60)
         return json.loads(_strip_code_fence(raw))
+    except AiAccessDenied:
+        raise
     except Exception as e:
         logger.error("gemini_skill_questions_failed", error=str(e))
         return []
@@ -249,6 +261,8 @@ Return ONLY the JSON object."""
     try:
         raw = await generate_text(prompt, temperature=0.2, max_output_tokens=2048, timeout=30)
         return json.loads(_strip_code_fence(raw))
+    except AiAccessDenied:
+        raise
     except Exception as e:
         logger.error("gemini_jd_parse_failed", error=str(e))
         return {"skills": [], "experience_level": "unknown", "role_title": "unknown"}
@@ -294,6 +308,8 @@ async def generate_study_plan(
             return json_match.group(1)
 
         return raw_text
+    except AiAccessDenied:
+        raise
     except Exception as e:
         logger.error("gemini_plan_failed", error=str(e))
         return json.dumps({

@@ -7,6 +7,7 @@ from app.models.job import JobEvaluation
 from app.models.notification import Notification
 from app.models.student_credentials import StudentCredentials
 from app.models.ai_usage import AiUsageLog
+from app.models.platform_setting import PlatformSetting
 
 __all__ = [
     "User",
@@ -23,5 +24,6 @@ __all__ = [
     "Notification",
     "StudentCredentials",
     "AiUsageLog",
+    "PlatformSetting",
 ]
 

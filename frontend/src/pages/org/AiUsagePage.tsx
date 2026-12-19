@@ -1,26 +1,80 @@
 import { useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { useQuery } from '@tanstack/react-query'
-import { ArrowDown, ArrowUp, ArrowUpDown, Sparkles } from 'lucide-react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import toast from 'react-hot-toast'
+import { ArrowDown, ArrowUp, ArrowUpDown, Pencil, Sparkles } from 'lucide-react'
 import Card from '../../components/ui/Card'
 import Input from '../../components/ui/Input'
 import Spinner from '../../components/ui/Spinner'
-import { getOrgAiUsage, type OrgAiUsageStudent } from '../../services/orgApi'
+import Toggle from '../../components/ui/Toggle'
+import MonthlyUsageMeter from '../../components/ui/MonthlyUsageMeter'
+import AiLimitModal, { type AiLimitValues } from '../../components/ui/AiLimitModal'
+import {
+  getOrgAiLimits,
+  getOrgAiUsage,
+  setOrgDefaultStudentAiLimit,
+  setStudentAiLimits,
+  type OrgAiUsageStudent,
+} from '../../services/orgApi'
 import { featureLabel, formatTokens, USAGE_PERIODS } from '../../lib/aiUsage'
 import { cn, formatDate } from '../../lib/utils'
 
-type SortKey = 'name' | 'input_tokens' | 'output_tokens' | 'total_tokens' | 'calls' | 'last_used'
+type SortKey = 'name' | 'input_tokens' | 'output_tokens' | 'total_tokens' | 'calls' | 'last_used' | 'month_used_tokens'
 
 export default function AiUsagePage() {
   const [days, setDays] = useState<number>(30)
   const [search, setSearch] = useState('')
   const [sortKey, setSortKey] = useState<SortKey>('total_tokens')
   const [sortDesc, setSortDesc] = useState(true)
+  const [editingStudent, setEditingStudent] = useState<OrgAiUsageStudent | null>(null)
+  const [editingDefault, setEditingDefault] = useState(false)
+  const queryClient = useQueryClient()
 
   const { data, isLoading, isError } = useQuery({
     queryKey: ['org-ai-usage', days],
     queryFn: () => getOrgAiUsage(days),
   })
+
+  const { data: limits } = useQuery({
+    queryKey: ['org-ai-limits'],
+    queryFn: getOrgAiLimits,
+  })
+
+  const defaultLimitMutation = useMutation({
+    mutationFn: setOrgDefaultStudentAiLimit,
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['org-ai-limits'] })
+      queryClient.invalidateQueries({ queryKey: ['org-ai-usage'] })
+      toast.success('Default student limit updated')
+      setEditingDefault(false)
+    },
+    onError: (err: any) => toast.error(err.response?.data?.detail || 'Failed to update the default limit'),
+  })
+
+  const studentLimitMutation = useMutation({
+    mutationFn: ({ studentId, values }: { studentId: string; values: AiLimitValues }) =>
+      setStudentAiLimits(studentId, values),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['org-ai-usage'] })
+      toast.success('Student AI access updated')
+      setEditingStudent(null)
+    },
+    onError: (err: any) => toast.error(err.response?.data?.detail || 'Failed to update student AI access'),
+  })
+
+  const orgAiBlockedReason = !limits
+    ? null
+    : !limits.platform_ai_enabled
+      ? 'AI is turned off for the whole platform by the platform administrator.'
+      : !limits.ai_enabled
+        ? 'AI is turned off for your organization by the platform administrator.'
+        : limits.monthly_token_limit != null && limits.month_used_tokens >= limits.monthly_token_limit
+          ? 'Your organization has used its monthly AI limit.'
+          : null
+  const defaultLimitLabel =
+    limits?.default_student_limit != null
+      ? `Organization default (${formatTokens(limits.default_student_limit)})`
+      : 'Organization default (unlimited)'
 
   const rows = useMemo(() => {
     const q = search.trim().toLowerCase()
@@ -113,6 +167,81 @@ export default function AiUsagePage() {
         <Card className="p-10 text-center text-gray-400">Couldn't load AI usage. Please try again.</Card>
       ) : (
         <>
+          {/* AI access & limits */}
+          {limits && (
+            <Card className={cn('p-5', orgAiBlockedReason && 'border-red-200 bg-red-50/50')}>
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
+                <div>
+                  <p className="text-xs font-semibold text-gray-400 uppercase tracking-wide">AI status</p>
+                  <p className={cn('text-lg font-bold mt-1', orgAiBlockedReason ? 'text-red-600' : 'text-emerald-600')}>
+                    {orgAiBlockedReason ? 'Unavailable' : 'Available'}
+                  </p>
+                  <p className="text-xs text-gray-500 mt-0.5">
+                    {orgAiBlockedReason ?? 'Students can use AI features within their limits.'}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-xs font-semibold text-gray-400 uppercase tracking-wide">Organization this month</p>
+                  <MonthlyUsageMeter
+                    className="mt-2"
+                    used={limits.month_used_tokens}
+                    limit={limits.monthly_token_limit}
+                  />
+                  <p className="text-xs text-gray-400 mt-1">
+                    Limit set by the platform administrator. Resets on{' '}
+                    {formatDate(`${limits.limit_resets_on}T00:00:00`)}.
+                  </p>
+                </div>
+                <div>
+                  <p className="text-xs font-semibold text-gray-400 uppercase tracking-wide">Default limit per student</p>
+                  <div className="flex items-center gap-2 mt-1">
+                    <p className="text-lg font-bold text-gray-900">
+                      {limits.default_student_limit != null
+                        ? `${formatTokens(limits.default_student_limit)} tokens`
+                        : 'Unlimited'}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => setEditingDefault(true)}
+                      className="p-1 rounded-md text-gray-400 hover:text-primary-700 hover:bg-gray-100"
+                      title="Edit default student limit"
+                    >
+                      <Pencil className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                  <p className="text-xs text-gray-400 mt-0.5">Per month, for students without their own limit.</p>
+                </div>
+              </div>
+            </Card>
+          )}
+
+          <AiLimitModal
+            isOpen={editingDefault}
+            onClose={() => setEditingDefault(false)}
+            title="Default student AI limit"
+            description="Monthly token limit for every student who does not have their own limit."
+            initial={{ ai_enabled: true, monthly_token_limit: limits?.default_student_limit ?? null }}
+            showToggle={false}
+            saving={defaultLimitMutation.isPending}
+            onSave={(values) => defaultLimitMutation.mutate(values.monthly_token_limit)}
+          />
+
+          <AiLimitModal
+            isOpen={!!editingStudent}
+            onClose={() => setEditingStudent(null)}
+            title={`AI access — ${editingStudent?.name || editingStudent?.phone || ''}`}
+            initial={{
+              ai_enabled: editingStudent?.ai_enabled ?? true,
+              monthly_token_limit: editingStudent?.monthly_token_limit ?? null,
+            }}
+            monthUsed={editingStudent?.month_used_tokens}
+            emptyLimitLabel={defaultLimitLabel}
+            saving={studentLimitMutation.isPending}
+            onSave={(values) =>
+              editingStudent && studentLimitMutation.mutate({ studentId: editingStudent.student_id, values })
+            }
+          />
+
           {/* Summary cards */}
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
             {cards.map((c) => (
@@ -178,6 +307,8 @@ export default function AiUsagePage() {
                       <SortHeader k="total_tokens" label="Total" />
                       <SortHeader k="calls" label="Requests" />
                       <SortHeader k="last_used" label="Last used" />
+                      <SortHeader k="month_used_tokens" label="This month / limit" align="left" />
+                      <th className="px-4 py-3 text-left text-xs uppercase tracking-wide font-semibold text-gray-500">AI</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-gray-50">
@@ -202,6 +333,35 @@ export default function AiUsagePage() {
                         <td className="px-4 py-3 text-right text-gray-500 whitespace-nowrap">
                           {s.last_used ? formatDate(`${s.last_used}Z`) : '—'}
                         </td>
+                        <td className="px-4 py-3">
+                          <MonthlyUsageMeter used={s.month_used_tokens} limit={s.effective_limit} />
+                          {s.monthly_token_limit == null && s.effective_limit != null && (
+                            <p className="text-[11px] text-gray-400 mt-0.5">Org default</p>
+                          )}
+                        </td>
+                        <td className="px-4 py-3">
+                          <div className="flex items-center gap-2">
+                            <Toggle
+                              checked={s.ai_enabled}
+                              disabled={studentLimitMutation.isPending}
+                              onChange={(v) =>
+                                studentLimitMutation.mutate({
+                                  studentId: s.student_id,
+                                  values: { ai_enabled: v, monthly_token_limit: s.monthly_token_limit },
+                                })
+                              }
+                              label={`AI for ${s.name || s.phone}`}
+                            />
+                            <button
+                              type="button"
+                              onClick={() => setEditingStudent(s)}
+                              className="p-1 rounded-md text-gray-400 hover:text-primary-700 hover:bg-gray-100"
+                              title="Edit AI limit"
+                            >
+                              <Pencil className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </td>
                       </tr>
                     ))}
                   </tbody>
@@ -216,6 +376,8 @@ export default function AiUsagePage() {
                         <td className="px-4 py-3 text-right tabular-nums text-gray-700">{formatTokens(other.output_tokens)}</td>
                         <td className="px-4 py-3 text-right tabular-nums font-bold text-gray-900">{formatTokens(other.total_tokens)}</td>
                         <td className="px-4 py-3 text-right tabular-nums text-gray-700">{other.calls}</td>
+                        <td className="px-4 py-3" />
+                        <td className="px-4 py-3" />
                         <td className="px-4 py-3" />
                       </tr>
                     </tfoot>

@@ -15,6 +15,7 @@ from app.config import settings
 from app.models.ai_usage import AiUsageLog as L
 from app.models.organization import Organization
 from app.models.user import User, UserRole
+from app.services.ai.limits import month_usage_by_org, next_reset, org_ai_settings, platform_ai_enabled
 
 
 # ---------------------------------------------------------------------------
@@ -162,23 +163,27 @@ async def platform_usage(db: AsyncSession, days: int) -> dict:
             )
         ).all()
     )
-    orgs = (
-        await db.execute(select(Organization.id, Organization.name, Organization.is_active))
-    ).all()
+    orgs = (await db.execute(select(Organization))).scalars().all()
+    month_used = await month_usage_by_org(db)
 
     org_items = []
     attributed_total = 0
-    for oid, name, is_active in orgs:
+    for org in orgs:
+        oid = org.id
         r = usage_by_org.get(oid)
         u = _usage(r[1], r[2], r[3], r[4]) if r else _usage(0, 0, 0, 0)
         attributed_total += u["total_tokens"]
+        ai = org_ai_settings(org)
         org_items.append({
             "org_id": str(oid),
-            "name": name,
-            "is_active": bool(is_active),
+            "name": org.name,
+            "is_active": bool(org.is_active),
             "students": int(student_counts.get(oid, 0)),
             **u,
             "last_used": r[5].isoformat() if r and r[5] else None,
+            "ai_enabled": ai["ai_enabled"],
+            "monthly_token_limit": ai["monthly_token_limit"],
+            "month_used_tokens": month_used.get(oid, 0),
         })
     for item in org_items:
         item["share_pct"] = (
@@ -202,6 +207,8 @@ async def platform_usage(db: AsyncSession, days: int) -> dict:
         "period_days": days or None,
         "granularity": _granularity(days),
         "pricing": _pricing(),
+        "ai_enabled": await platform_ai_enabled(db),
+        "limit_resets_on": next_reset().date().isoformat(),
         "totals": totals,
         "by_feature": await _by_feature(db, conds),
         "by_model": [{"model": r[0] or "unknown", **_usage(*r[1:5])} for r in by_model_rows],

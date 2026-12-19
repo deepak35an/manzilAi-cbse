@@ -8,6 +8,7 @@ import json
 from typing import List
 
 from app.services.ai.gemini_client import GeminiError, generate_text
+from app.services.ai.limits import AiAccessDenied
 from app.utils.logging import logger
 
 async def generate_grading(
@@ -90,6 +91,8 @@ OUTPUT FORMAT (STRICT JSON ONLY):
         result = json.loads(raw or "{}")
         score = float(result.get("score", 0))
         return {"score": score, "explanation": ""}
+    except AiAccessDenied:
+        raise  # never silently score a blocked answer as 0
     except Exception as e:
         logger.error("gemini_grading_failed", error=str(e))
         return {"score": 0.0, "explanation": ""}

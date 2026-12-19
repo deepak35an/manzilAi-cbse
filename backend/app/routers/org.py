@@ -19,6 +19,8 @@ from app.schemas.org import (
     ReviewQuestionBankRequest,
     ConfirmQuestionBankRequest,
     StudentUploadRequest,
+    AiLimitsRequest,
+    OrgStudentAiDefaultsRequest,
 )
 from app.schemas.content import ContentRegistryResponse
 from app.services.ingestion_service import process_pdf, get_staged_json, update_staged_json, confirm_staged_json
@@ -2399,6 +2401,11 @@ async def org_ai_usage(
         )
     ).scalars().all()
 
+    from app.models.organization import Organization
+    from app.services.ai.limits import month_usage_by_user, student_ai_settings
+    org = await db.get(Organization, user.org_id)
+    month_used = await month_usage_by_user(db, [s.id for s in students])
+
     student_items = []
     student_ids = set()
     sum_in = sum_out = sum_total = sum_calls = 0
@@ -2419,6 +2426,8 @@ async def org_ai_usage(
             "section": meta.get("section"),
             **d,
             "last_used": r[5].isoformat() if r and r[5] else None,
+            **student_ai_settings(s, org),
+            "month_used_tokens": month_used.get(s.id, 0),
         })
     student_items.sort(key=lambda x: x["total_tokens"], reverse=True)
 
@@ -2496,6 +2505,77 @@ async def org_student_ai_usage(
             }
             for c in recent
         ],
+    }
+
+
+async def _org_ai_limits_payload(db: AsyncSession, org) -> dict:
+    from app.services.ai.limits import month_usage_by_org, next_reset, org_ai_settings, platform_ai_enabled
+    return {
+        "platform_ai_enabled": await platform_ai_enabled(db),
+        **org_ai_settings(org),
+        "month_used_tokens": (await month_usage_by_org(db, [org.id])).get(org.id, 0),
+        "limit_resets_on": next_reset().date().isoformat(),
+    }
+
+
+@router.get("/ai-limits")
+async def get_org_ai_limits(
+    user: User = Depends(require_role(["org_admin"])),
+    db: AsyncSession = Depends(get_db),
+):
+    """The organization's AI switch and monthly cap (set by the super admin) and its default student cap."""
+    from app.models.organization import Organization
+    org = await db.get(Organization, user.org_id)
+    if not org:
+        raise HTTPException(status_code=404, detail="Organization not found")
+    return await _org_ai_limits_payload(db, org)
+
+
+@router.put("/ai-limits")
+async def update_org_student_ai_defaults(
+    request: OrgStudentAiDefaultsRequest,
+    user: User = Depends(require_role(["org_admin"])),
+    db: AsyncSession = Depends(get_db),
+):
+    """Monthly token cap for every student without their own cap (null = unlimited)."""
+    from app.models.organization import Organization
+    from app.services.ai.limits import set_org_default_student_limit
+    org = await db.get(Organization, user.org_id)
+    if not org:
+        raise HTTPException(status_code=404, detail="Organization not found")
+    await set_org_default_student_limit(db, org, request.default_student_limit)
+    return await _org_ai_limits_payload(db, org)
+
+
+@router.put("/students/{student_id}/ai-limits")
+async def update_student_ai_limits(
+    student_id: str,
+    request: AiLimitsRequest,
+    user: User = Depends(require_role(["org_admin"])),
+    db: AsyncSession = Depends(get_db),
+):
+    """Turn AI on or off for a student and set their own monthly token cap (null = use the org default)."""
+    from app.models.organization import Organization
+    from app.services.ai.limits import month_usage_by_user, set_student_ai_limits, student_ai_settings
+
+    try:
+        sid = uuid.UUID(student_id)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid student id")
+    student = (
+        await db.execute(
+            select(User).where(User.id == sid, User.org_id == user.org_id, User.role == UserRole.student)
+        )
+    ).scalar_one_or_none()
+    if not student:
+        raise HTTPException(status_code=404, detail="Student not found in your organization")
+
+    await set_student_ai_limits(db, student, request.ai_enabled, request.monthly_token_limit)
+    org = await db.get(Organization, user.org_id)
+    return {
+        "student_id": str(student.id),
+        **student_ai_settings(student, org),
+        "month_used_tokens": (await month_usage_by_user(db, [student.id])).get(student.id, 0),
     }
 
 

@@ -1,12 +1,14 @@
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
 from app.config import settings
 from app.database import engine
 from app.redis_client import init_redis, close_redis
+from app.services.ai.limits import AiAccessDenied
 from app.utils.logging import setup_logging, logger
 
 
@@ -48,6 +50,11 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.exception_handler(AiAccessDenied)
+async def ai_access_denied_handler(request: Request, exc: AiAccessDenied):
+    return JSONResponse(status_code=403, content={"detail": str(exc), "code": "ai_access_denied"})
 
 
 @app.get("/health")

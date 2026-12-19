@@ -60,6 +60,10 @@ def usage_scope(user_id: UUIDLike = None, org_id: UUIDLike = None, feature: str 
         _scope.reset(token)
 
 
+def current_scope() -> Optional[UsageScope]:
+    return _scope.get()
+
+
 def parse_usage(data: dict) -> dict[str, int]:
     """Extract token counts from a generateContent response body."""
     meta = data.get("usageMetadata") or {}
