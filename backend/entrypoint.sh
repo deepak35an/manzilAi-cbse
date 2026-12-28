@@ -26,5 +26,6 @@ echo "PostgreSQL is connected and ready!"
 echo "Running Alembic database migrations..."
 alembic upgrade head
 
-echo "Starting FastAPI server with Uvicorn..."
-exec uvicorn app.main:app --host 0.0.0.0 --port 8000
+echo "Starting FastAPI server with Uvicorn workers=${UVICORN_WORKERS:-2}..."
+WORKERS="${UVICORN_WORKERS:-2}"
+exec uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers "$WORKERS"
